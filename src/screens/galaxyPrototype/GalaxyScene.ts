@@ -1,0 +1,1948 @@
+/**
+ * PROTOTYPE (#199). The Galaxy Map as a place: one PixiJS Application, full
+ * window, drawn from textures painted once at load. A plain object outside
+ * React; the React overlays (HUD, card, Co-pilot bubble) read its `ui`
+ * snapshot and pin themselves to `anchor()` each frame.
+ *
+ * Layers, bottom to top: the star field and nebulae, the galaxy's haze, the
+ * world (routes, orbits, stars, planets, the moon), the motion streaks, the
+ * screen-space labels and reticle, the dim (for panels over the map), the
+ * fixed chrome (black hole, Co-pilot portrait) and the fade.
+ *
+ * Every camera move goes through `transitions`, so input is dropped while it
+ * plays. Part 2 adds its transitions (Run, Debrief, Hangar, Analytics, Free
+ * Flight, Pause) as more sequences on the same runner, and dims the map under
+ * its panels with `dimTo`.
+ */
+import {
+  Application,
+  type BLEND_MODES,
+  Container,
+  Graphics,
+  Sprite,
+  Text,
+  Texture,
+  type TextStyleOptions,
+} from 'pixi.js';
+import {
+  type Camera,
+  clamp01,
+  copyCamera,
+  ease,
+  flightPath,
+  jumpPath,
+  smoothstep,
+} from './camera';
+import {
+  armPoint,
+  GALAXY,
+  GALAXY_BOUNDS,
+  SECTORS,
+  type Sector,
+  type Waypoint,
+  WAYPOINTS,
+  waypoint,
+} from './path';
+import {
+  type ChipAction,
+  type CopilotLine,
+  focusWaypoint,
+  frontierSector,
+  type Profile,
+  SCENARIOS,
+  SCENARIO_NAMES,
+  sectorOpen,
+  sectorStars,
+  waypointOpen,
+} from './scenarios';
+import { StarField } from './starfield';
+import {
+  accretionTexture,
+  discTexture,
+  galaxyTextures,
+  glowTexture,
+  holeTexture,
+  holoFaceTexture,
+  holoFrameTexture,
+  lockTexture,
+  moonTexture,
+  PLANET_LOOKS,
+  PLANET_R,
+  planetTexture,
+  RING_LOOKS,
+  reticleTexture,
+  rng,
+  ringTexture,
+  pulseTexture,
+  spikesTexture,
+  starPipTexture,
+  sunTexture,
+  trailTexture,
+} from './textures';
+import { FrameMeter, Transitions } from './transitions';
+
+export const HUD_H = 46;
+export const COPILOT_SIZE = 84;
+export const COPILOT_LEFT = 16;
+export function copilotBottom(chrome: boolean): number {
+  return chrome ? 66 : 20;
+}
+
+export type Zoom = 'galaxy' | 'system';
+
+export interface Gauge {
+  sector: number;
+  stars: number;
+  gate: number | null;
+  max: number;
+  cells: number;
+  /** The gate was just reached: the gauge flashes. */
+  charged: boolean;
+}
+
+export interface UiState {
+  scenario: string;
+  profile: Profile;
+  zoom: Zoom;
+  sector: number;
+  waypoint: number;
+  busy: boolean;
+  cardShown: boolean;
+  copilot: CopilotLine | null;
+  copilotId: number;
+  gauge: Gauge;
+  toast: { text: string; id: number } | null;
+  /** Sector whose opening hasn't played yet (sector-opens). */
+  hidden?: number;
+  starOverride: Record<number, number>;
+  droppedKeys: number;
+}
+
+const FONT_UI = 'Inter, ui-sans-serif, system-ui, sans-serif';
+const FONT_MONO = '"JetBrains Mono", ui-monospace, monospace';
+const LOCKED_TINT = 0x475569;
+
+interface SystemView {
+  sector: Sector;
+  root: Container;
+  glow: Sprite;
+  sun: Sprite;
+  spikes: Sprite;
+  beacon: Sprite;
+  orbits: Graphics;
+  route: Graphics;
+  label: Container;
+  name: Text;
+  sub: Text;
+  hint: Text;
+  lock: Sprite;
+  lit: number;
+  litTarget: number;
+}
+
+interface WaypointView {
+  w: Waypoint;
+  planet: Sprite;
+  glow: Sprite;
+  label: Container;
+  name: Text;
+  pips: Sprite[];
+  lock: Sprite;
+  lit: number;
+  litTarget: number;
+  /** A pop on a pip when a Star arrives. */
+  pop: number;
+}
+
+function text(
+  str: string,
+  size: number,
+  weight: string,
+  fill: string | number,
+  dpr: number,
+  extra: Partial<TextStyleOptions> = {},
+): Text {
+  const t = new Text({
+    text: str,
+    style: {
+      fontFamily: FONT_UI,
+      fontSize: size,
+      fontWeight: weight as TextStyleOptions['fontWeight'],
+      fill,
+      dropShadow: {
+        alpha: 0.9,
+        angle: 0,
+        blur: 4,
+        color: '#020617',
+        distance: 0,
+      },
+      ...extra,
+    },
+    resolution: dpr,
+  });
+  t.anchor.set(0.5, 0);
+  t.roundPixels = true;
+  return t;
+}
+
+function lerpColor(a: number, b: number, t: number): number {
+  const ch = (sh: number) =>
+    Math.round(((a >> sh) & 255) * (1 - t) + ((b >> sh) & 255) * t);
+  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
+}
+
+export class GalaxyScene {
+  readonly transitions = new Transitions();
+  readonly meter = new FrameMeter();
+  private app: Application | null = null;
+  private destroyed = false;
+  private dpr = Math.min(2, window.devicePixelRatio || 1);
+  private W = window.innerWidth;
+  private H = window.innerHeight;
+  readonly chrome: boolean;
+
+  // Layers
+  private stars!: StarField;
+  private readonly galaxyLayer = new Container();
+  private readonly world = new Container();
+  private readonly orbitLayer = new Container();
+  private readonly routeLayer = new Container();
+  private readonly systemLayer = new Container();
+  private readonly moonBack = new Container();
+  private readonly planetLayer = new Container();
+  private readonly moonFront = new Container();
+  private readonly fxLayer = new Container();
+  private readonly labelLayer = new Container();
+  private readonly screenFx = new Container();
+  private readonly dim = new Graphics();
+  private readonly chromeLayer = new Container();
+  private readonly fade = new Graphics();
+  private galaxyRoute = new Graphics();
+  private haze!: Sprite;
+  private dust!: Sprite;
+  private reticle!: Sprite;
+  private reticleGlow!: Sprite;
+  private reticleState = { x: 0, y: 0, r: 30, a: 0 };
+
+  // Content
+  private systems: SystemView[] = [];
+  private waypoints: WaypointView[] = [];
+  private moon: {
+    root: Container;
+    orbit: Container;
+    trail: Sprite;
+    body: Sprite;
+    glow: Sprite;
+    pips: Sprite[];
+    label: Text;
+    w: Waypoint;
+    angle: number;
+  } | null = null;
+  private badges: { w: Waypoint; root: Container }[] = [];
+  private chainMarks: { a: Waypoint; b: Waypoint; t: Text }[] = [];
+  private pulses: {
+    sprite: Sprite;
+    age: number;
+    life: number;
+    size: number;
+    wx: number;
+    wy: number;
+  }[] = [];
+
+  // Chrome
+  private blackHole!: {
+    root: Container;
+    discA: Sprite;
+    discB: Sprite;
+    glow: Sprite;
+    ring: Sprite;
+    particles: { s: Sprite; r: number; a: number }[];
+    label: Text;
+    hover: number;
+    pulse: number;
+  };
+  private copilot!: {
+    root: Container;
+    frame: Sprite;
+    ring: Sprite;
+    face: Sprite;
+    bars: Sprite[];
+    speakUntil: number;
+  };
+
+  // Textures
+  private tex!: Record<string, Texture>;
+  private planetTex: Texture[] = [];
+  private ringTex: Texture[] = [];
+
+  // Camera
+  camera: Camera = { x: 0, y: 0, s: 0.1 };
+  private prevCamera: Camera = { x: 0, y: 0, s: 0.1 };
+  private fadeAlpha = 1;
+  private dimAlpha = 0;
+  private time = 0;
+  private last = performance.now();
+  private lastWork = 0;
+  private raf = 0;
+
+  // State
+  ui!: UiState;
+  private listeners = new Set<() => void>();
+  private frameListeners = new Set<() => void>();
+  private drag: { x: number; y: number; cam: Camera; moved: boolean } | null =
+    null;
+  private wheelAcc = 0;
+  private wheelTimer = 0;
+  private toastId = 0;
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    scenario: string,
+    opts: { chrome: boolean },
+  ) {
+    this.chrome = opts.chrome;
+    this.ui = this.freshUi(scenario);
+    void this.start();
+  }
+
+  // ---------- Store for React ----------
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+  getUi = (): UiState => this.ui;
+  onFrame(fn: () => void): () => void {
+    this.frameListeners.add(fn);
+    return () => this.frameListeners.delete(fn);
+  }
+  private set(patch: Partial<UiState>): void {
+    this.ui = { ...this.ui, ...patch };
+    for (const l of this.listeners) l();
+  }
+
+  private freshUi(scenario: string): UiState {
+    const profile = SCENARIOS[scenario] ?? SCENARIOS['first-open'];
+    const hidden = profile.sectorOpens?.sector;
+    const starOverride: Record<number, number> = {};
+    if (profile.sectorOpens)
+      starOverride[profile.sectorOpens.gain.waypoint] =
+        profile.sectorOpens.gain.from;
+    const ui: UiState = {
+      scenario: SCENARIOS[scenario] ? scenario : 'first-open',
+      profile,
+      zoom: 'galaxy',
+      sector: waypoint(profile.current).sector,
+      waypoint: profile.current,
+      busy: true,
+      cardShown: false,
+      copilot: null,
+      copilotId: 0,
+      gauge: {
+        sector: 0,
+        stars: 0,
+        gate: null,
+        max: 0,
+        cells: 0,
+        charged: false,
+      },
+      toast: null,
+      hidden,
+      starOverride,
+      droppedKeys: 0,
+    };
+    ui.gauge = this.gaugeFor(ui);
+    return ui;
+  }
+
+  /** The Stars a Waypoint shows now (a just-earned Star arrives later in sector-opens). */
+  starsShown(n: number, ui = this.ui): number {
+    return ui.starOverride[n] ?? ui.profile.stars[n] ?? 0;
+  }
+
+  private shownProfile(ui = this.ui): Profile {
+    if (Object.keys(ui.starOverride).length === 0) return ui.profile;
+    return {
+      ...ui.profile,
+      stars: { ...ui.profile.stars, ...ui.starOverride },
+    };
+  }
+
+  private gaugeFor(ui: UiState): Gauge {
+    const p = this.shownProfile(ui);
+    const sector = frontierSector(p, ui.hidden);
+    const next = SECTORS[sector + 1];
+    let cells = 0;
+    for (let i = 1; i <= sector; i++) if (sectorOpen(p, i, ui.hidden)) cells++;
+    return {
+      sector,
+      stars: sectorStars(p, sector),
+      gate: next ? (next.gate ?? null) : null,
+      max: SECTORS[sector].maxStars,
+      cells,
+      charged: false,
+    };
+  }
+
+  isOpen(n: number): boolean {
+    return waypointOpen(this.shownProfile(), n, this.ui.hidden);
+  }
+  isSectorOpen(i: number): boolean {
+    return sectorOpen(this.shownProfile(), i, this.ui.hidden);
+  }
+
+  // ---------- Start ----------
+
+  private async start(): Promise<void> {
+    await Promise.all([
+      document.fonts.load(`600 13px Inter`),
+      document.fonts.load(`500 11px "JetBrains Mono"`),
+    ]).catch(() => {});
+    const app = new Application();
+    await app.init({
+      canvas: this.canvas,
+      width: this.W,
+      height: this.H,
+      resolution: this.dpr,
+      autoDensity: true,
+      antialias: true,
+      background: '#020617',
+      autoStart: false,
+      preference: 'webgl',
+    });
+    if (this.destroyed) {
+      app.destroy(false, { children: true });
+      return;
+    }
+    app.ticker.stop();
+    this.app = app;
+    this.buildTextures();
+    this.buildStatic();
+    this.buildContent();
+    this.layout();
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKey, true);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    this.installDebug();
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.loop);
+    void this.opening();
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    cancelAnimationFrame(this.raf);
+    this.transitions.cancelAll();
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKey, true);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    const w = window as unknown as { __galaxy?: unknown };
+    if (w.__galaxy) delete w.__galaxy;
+    this.app?.destroy(false, { children: true, texture: true });
+    this.app = null;
+  }
+
+  private buildTextures(): void {
+    this.tex = {
+      glow: glowTexture(),
+      disc: discTexture(),
+      ring: ringTexture(3),
+      pulse: pulseTexture(),
+      sun: sunTexture(),
+      spikes: spikesTexture(),
+      moon: moonTexture(),
+      trail: trailTexture(),
+      accA: accretionTexture(3, '#f9a8d4', '#8b5cf6'),
+      accB: accretionTexture(4, '#fde68a', '#22d3ee'),
+      hole: holeTexture(),
+      reticle: reticleTexture(),
+      pip: starPipTexture(),
+      lock: lockTexture(),
+      holoFrame: holoFrameTexture(),
+      holoFace: holoFaceTexture(),
+    };
+    this.planetTex = PLANET_LOOKS.map(planetTexture);
+    this.ringTex = RING_LOOKS.map(planetTexture);
+  }
+
+  /** What doesn't change with the scenario: space, the galaxy, the chrome. */
+  private buildStatic(): void {
+    const app = this.app;
+    if (!app) return;
+    this.stars = new StarField(this.dpr, this.galaxyScale());
+    // The galaxy's haze and dust, in world space, painted once along the same arms the systems sit on.
+    const size = 2048;
+    const span = Math.max(GALAXY_BOUNDS.w, GALAXY_BOUNDS.h) * 1.25;
+    const worldPerPx = span / size;
+    const toTex = (p: { x: number; y: number }) => ({
+      x: size / 2 + p.x / worldPerPx,
+      y: size / 2 + p.y / worldPerPx,
+    });
+    const { haze, dust } = galaxyTextures(size, armPoint, toTex, worldPerPx);
+    this.haze = new Sprite(haze);
+    this.dust = new Sprite(dust);
+    for (const s of [this.haze, this.dust]) {
+      s.anchor.set(0.5);
+      s.scale.set(worldPerPx);
+      s.blendMode = 'add' as BLEND_MODES;
+    }
+    this.galaxyLayer.addChild(this.haze, this.dust);
+
+    this.world.addChild(
+      this.routeLayer,
+      this.orbitLayer,
+      this.systemLayer,
+      this.moonBack,
+      this.planetLayer,
+      this.moonFront,
+      this.fxLayer,
+    );
+    this.reticleGlow = new Sprite(this.tex.glow);
+    this.reticleGlow.anchor.set(0.5);
+    this.reticleGlow.tint = 0x22d3ee;
+    this.reticleGlow.blendMode = 'add' as BLEND_MODES;
+    this.reticle = new Sprite(this.tex.reticle);
+    this.reticle.anchor.set(0.5);
+    this.reticle.tint = 0xa5f3fc;
+    this.screenFx.addChild(this.reticleGlow, this.reticle);
+
+    this.buildBlackHole();
+    this.buildCopilot();
+
+    app.stage.addChild(
+      this.stars.back,
+      this.galaxyLayer,
+      this.world,
+      this.stars.front,
+      this.screenFx,
+      this.labelLayer,
+      this.dim,
+      this.chromeLayer,
+      this.fade,
+    );
+  }
+
+  private buildBlackHole(): void {
+    const root = new Container();
+    const glow = new Sprite(this.tex.glow);
+    glow.anchor.set(0.5);
+    glow.tint = 0x8b5cf6;
+    glow.blendMode = 'add' as BLEND_MODES;
+    glow.scale.set(130 / 64);
+    glow.alpha = 0.55;
+    const discA = new Sprite(this.tex.accA);
+    discA.anchor.set(0.5);
+    discA.scale.set(50 / 256);
+    discA.blendMode = 'add' as BLEND_MODES;
+    const discB = new Sprite(this.tex.accB);
+    discB.anchor.set(0.5);
+    discB.scale.set(38 / 256);
+    discB.blendMode = 'add' as BLEND_MODES;
+    discB.alpha = 0.8;
+    const hole = new Sprite(this.tex.hole);
+    hole.anchor.set(0.5);
+    hole.scale.set(15 / 64);
+    const ring = new Sprite(this.tex.ring);
+    ring.anchor.set(0.5);
+    ring.scale.set(13.5 / 60);
+    ring.tint = 0xfde68a;
+    ring.blendMode = 'add' as BLEND_MODES;
+    const particles: { s: Sprite; r: number; a: number }[] = [];
+    const r = rng(5);
+    root.addChild(glow, discA, discB);
+    for (let i = 0; i < 22; i++) {
+      const s = new Sprite(this.tex.glow);
+      s.anchor.set(0.5);
+      s.tint = [0xf9a8d4, 0xc4b5fd, 0xa5f3fc, 0xfde68a][i % 4];
+      s.blendMode = 'add' as BLEND_MODES;
+      particles.push({ s, r: 14 + r() * 46, a: r() * Math.PI * 2 });
+      root.addChild(s);
+    }
+    root.addChild(hole, ring);
+    const label = text('FREE FLIGHT', 9.5, '500', '#c4b5fd', this.dpr, {
+      fontFamily: FONT_MONO,
+      letterSpacing: 1.5,
+    });
+    label.anchor.set(0.5, 1);
+    label.alpha = 0.75;
+    root.addChild(label);
+    label.position.set(0, -46);
+    this.blackHole = {
+      root,
+      discA,
+      discB,
+      glow,
+      ring,
+      particles,
+      label,
+      hover: 0,
+      pulse: 0,
+    };
+    this.chromeLayer.addChild(root);
+  }
+
+  private buildCopilot(): void {
+    const root = new Container();
+    const ring = new Sprite(this.tex.reticle);
+    ring.anchor.set(0.5);
+    ring.tint = 0x22d3ee;
+    ring.alpha = 0.45;
+    ring.scale.set(COPILOT_SIZE / 160);
+    const glow = new Sprite(this.tex.glow);
+    glow.anchor.set(0.5);
+    glow.tint = 0x0891b2;
+    glow.blendMode = 'add' as BLEND_MODES;
+    glow.scale.set(COPILOT_SIZE / 90);
+    glow.alpha = 0.5;
+    const frame = new Sprite(this.tex.holoFrame);
+    frame.anchor.set(0.5);
+    frame.scale.set((COPILOT_SIZE * 0.78) / 160);
+    const face = new Sprite(this.tex.holoFace);
+    face.anchor.set(0.5);
+    face.tint = 0xa5f3fc;
+    face.scale.set(0.46);
+    face.position.set(0, -6);
+    const bars: Sprite[] = [];
+    root.addChild(glow, ring, frame, face);
+    for (let i = 0; i < 5; i++) {
+      const b = new Sprite(Texture.WHITE);
+      b.anchor.set(0.5);
+      b.tint = 0x67e8f9;
+      b.width = 3;
+      b.height = 3;
+      b.position.set(-10 + i * 5, 14);
+      bars.push(b);
+      root.addChild(b);
+    }
+    this.copilot = { root, frame, ring, face, bars, speakUntil: 0 };
+    this.chromeLayer.addChild(root);
+  }
+
+  /** Everything that depends on the Profile: rebuilt on a new scenario. */
+  private buildContent(): void {
+    for (const layer of [
+      this.routeLayer,
+      this.orbitLayer,
+      this.systemLayer,
+      this.moonBack,
+      this.planetLayer,
+      this.moonFront,
+      this.fxLayer,
+      this.labelLayer,
+    ]) {
+      for (const child of layer.removeChildren())
+        child.destroy({ children: true });
+    }
+    this.systems = [];
+    this.waypoints = [];
+    this.moon = null;
+    this.badges = [];
+    this.chainMarks = [];
+    this.pulses = [];
+    const dpr = this.dpr;
+    const galS = this.galaxyScale();
+
+    // The route between systems, along the arm.
+    this.galaxyRoute = new Graphics();
+    for (let i = 0; i < SECTORS.length - 1; i++) {
+      const a = SECTORS[i];
+      const b = SECTORS[i + 1];
+      const pts: { x: number; y: number }[] = [];
+      for (let k = 0; k <= 40; k++)
+        pts.push(armPoint(a.theta + ((b.theta - a.theta) * k) / 40));
+      const open = this.isSectorOpen(b.index);
+      const width = 2.2 / galS;
+      if (open) {
+        this.galaxyRoute.moveTo(pts[0].x, pts[0].y);
+        for (const p of pts.slice(1)) this.galaxyRoute.lineTo(p.x, p.y);
+        this.galaxyRoute.stroke({
+          width: width * 3.5,
+          color: 0x22d3ee,
+          alpha: 0.14,
+        });
+        this.galaxyRoute.moveTo(pts[0].x, pts[0].y);
+        for (const p of pts.slice(1)) this.galaxyRoute.lineTo(p.x, p.y);
+        this.galaxyRoute.stroke({ width, color: 0x67e8f9, alpha: 0.8 });
+      } else {
+        for (let k = 0; k < pts.length - 1; k += 2) {
+          this.galaxyRoute.moveTo(pts[k].x, pts[k].y);
+          this.galaxyRoute.lineTo(pts[k + 1].x, pts[k + 1].y);
+        }
+        this.galaxyRoute.stroke({
+          width: width * 0.8,
+          color: 0x94a3b8,
+          alpha: 0.4,
+        });
+      }
+    }
+    this.routeLayer.addChild(this.galaxyRoute);
+
+    for (const sector of SECTORS) {
+      const open = this.isSectorOpen(sector.index);
+      const root = new Container();
+      root.position.set(sector.x, sector.y);
+      const glow = new Sprite(this.tex.glow);
+      glow.anchor.set(0.5);
+      glow.scale.set(480 / 64);
+      glow.blendMode = 'add' as BLEND_MODES;
+      const spikes = new Sprite(this.tex.spikes);
+      spikes.anchor.set(0.5);
+      spikes.scale.set(230 / 256);
+      spikes.blendMode = 'add' as BLEND_MODES;
+      const sun = new Sprite(this.tex.sun);
+      sun.anchor.set(0.5);
+      sun.scale.set(170 / 128);
+      sun.blendMode = 'add' as BLEND_MODES;
+      root.addChild(glow, spikes, sun);
+      this.systemLayer.addChild(root);
+      // A beacon sized in screen pixels, so a system reads at galaxy zoom.
+      const beacon = new Sprite(this.tex.glow);
+      beacon.anchor.set(0.5);
+      beacon.blendMode = 'add' as BLEND_MODES;
+      this.fxLayer.addChild(beacon);
+
+      // Orbits and the route inside the system.
+      const orbits = new Graphics();
+      for (const w of sector.waypoints) {
+        orbits
+          .circle(sector.x, sector.y, w.orbit)
+          .stroke({ width: 1.1, color: sector.color, alpha: 0.22 });
+      }
+      this.orbitLayer.addChild(orbits);
+      const route = new Graphics();
+      for (let i = 0; i < sector.waypoints.length - 1; i++) {
+        const a = sector.waypoints[i];
+        const b = sector.waypoints[i + 1];
+        // Bow the segment outward, along the orbits.
+        const mx = (a.x + b.x) / 2 - sector.x;
+        const my = (a.y + b.y) / 2 - sector.y;
+        const ml = Math.hypot(mx, my) || 1;
+        const bow = (a.orbit + b.orbit) / 2 - ml;
+        const cx = sector.x + mx + (mx / ml) * bow * 1.9;
+        const cy = sector.y + my + (my / ml) * bow * 1.9;
+        const lit = this.isOpen(b.n);
+        if (lit) {
+          route
+            .moveTo(a.x, a.y)
+            .quadraticCurveTo(cx, cy, b.x, b.y)
+            .stroke({ width: 6, color: sector.color, alpha: 0.14 });
+          route
+            .moveTo(a.x, a.y)
+            .quadraticCurveTo(cx, cy, b.x, b.y)
+            .stroke({ width: 1.8, color: 0xe0f2fe, alpha: 0.75 });
+        } else {
+          for (let k = 0; k < 14; k += 2) {
+            const p = (t: number) => ({
+              x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * cx + t * t * b.x,
+              y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * cy + t * t * b.y,
+            });
+            const p0 = p(k / 14);
+            const p1 = p((k + 1) / 14);
+            route.moveTo(p0.x, p0.y).lineTo(p1.x, p1.y);
+          }
+          route.stroke({ width: 1.4, color: 0x94a3b8, alpha: 0.45 });
+        }
+        if (sector.speed) {
+          const t = text('2★', 10, '600', lit ? '#fcd34d' : '#64748b', dpr, {
+            fontFamily: FONT_MONO,
+          });
+          t.anchor.set(0.5);
+          this.labelLayer.addChild(t);
+          this.chainMarks.push({ a, b, t });
+        }
+      }
+      this.routeLayer.addChild(route);
+
+      // Galaxy label.
+      const label = new Container();
+      const name = text(sector.name, 13, '600', '#f1f5f9', dpr);
+      const sub = text('', 11, '500', '#fcd34d', dpr, {
+        fontFamily: FONT_MONO,
+      });
+      sub.position.set(0, 18);
+      const lock = new Sprite(this.tex.lock);
+      lock.anchor.set(1, 0);
+      lock.scale.set(11 / 32);
+      lock.tint = 0x94a3b8;
+      // The selected system's label also says how to fly in.
+      const hint = text(
+        open ? 'fly in ▸' : 'look closer ▸',
+        10.5,
+        '600',
+        '#67e8f9',
+        dpr,
+        { fontFamily: FONT_MONO, letterSpacing: 0.5 },
+      );
+      hint.position.set(0, 35);
+      label.addChild(name, sub, lock, hint);
+      this.labelLayer.addChild(label);
+      const lit = open ? 1 : 0;
+      const view: SystemView = {
+        sector,
+        root,
+        glow,
+        sun,
+        spikes,
+        beacon,
+        orbits,
+        route,
+        label,
+        name,
+        sub,
+        hint,
+        lock,
+        lit,
+        litTarget: lit,
+      };
+      this.systems.push(view);
+      this.refreshSystemLabel(view);
+      this.applySystemLook(view);
+
+      for (const w of sector.waypoints) {
+        const look =
+          w.kind === 'review'
+            ? this.ringTex[sector.index % this.ringTex.length]
+            : this.planetTex[(w.n * 3 + sector.index) % this.planetTex.length];
+        const pglow = new Sprite(this.tex.glow);
+        pglow.anchor.set(0.5);
+        pglow.position.set(w.x, w.y);
+        pglow.scale.set((w.radius * 3.4) / 64);
+        pglow.tint = sector.color;
+        pglow.blendMode = 'add' as BLEND_MODES;
+        const planet = new Sprite(look);
+        planet.anchor.set(0.5);
+        planet.position.set(w.x, w.y);
+        planet.scale.set(w.radius / PLANET_R);
+        this.planetLayer.addChild(pglow, planet);
+        const wl = new Container();
+        const wname = text(w.name, 12, '600', '#e2e8f0', dpr);
+        wl.addChild(wname);
+        const pips: Sprite[] = [];
+        for (let i = 0; i < 3; i++) {
+          const p = new Sprite(this.tex.pip);
+          p.anchor.set(0.5);
+          p.scale.set(10 / 64);
+          p.position.set((i - 1) * 12, 26);
+          pips.push(p);
+          wl.addChild(p);
+        }
+        const wlock = new Sprite(this.tex.lock);
+        wlock.anchor.set(0.5, 0);
+        wlock.scale.set(10 / 32);
+        wlock.tint = 0x64748b;
+        wlock.position.set(0, 20);
+        wl.addChild(wlock);
+        this.labelLayer.addChild(wl);
+        const isOpen = this.isOpen(w.n);
+        const v: WaypointView = {
+          w,
+          planet,
+          glow: pglow,
+          label: wl,
+          name: wname,
+          pips,
+          lock: wlock,
+          lit: isOpen ? 1 : 0,
+          litTarget: isOpen ? 1 : 0,
+          pop: 0,
+        };
+        this.waypoints.push(v);
+        this.refreshWaypointLabel(v);
+        this.applyWaypointLook(v);
+      }
+    }
+
+    this.buildMoon();
+    for (const f of this.ui.profile.fixed)
+      this.buildBadge(waypoint(f.waypoint), f.label);
+  }
+
+  private buildMoon(): void {
+    const d = this.ui.profile.detour;
+    if (!d) return;
+    const w = waypoint(d.waypoint);
+    const root = new Container();
+    const orbit = new Container();
+    orbit.position.set(w.x, w.y);
+    orbit.scale.set(1, 0.42);
+    orbit.rotation = 0;
+    const R = w.radius * 3.1;
+    const ringLine = new Graphics()
+      .circle(0, 0, R)
+      .stroke({ width: 1, color: 0xc4b5fd, alpha: 0.3 });
+    const trail = new Sprite(this.tex.trail);
+    trail.anchor.set(0.5);
+    trail.scale.set(R / 118);
+    trail.tint = 0xc4b5fd;
+    trail.blendMode = 'add' as BLEND_MODES;
+    orbit.addChild(ringLine, trail);
+    root.addChild(orbit);
+    this.moonBack.addChild(root);
+    const glow = new Sprite(this.tex.glow);
+    glow.anchor.set(0.5);
+    glow.tint = 0xc4b5fd;
+    glow.blendMode = 'add' as BLEND_MODES;
+    glow.scale.set((w.radius * 1.8) / 64);
+    const body = new Sprite(this.tex.moon);
+    body.anchor.set(0.5);
+    body.scale.set((w.radius * 0.42) / PLANET_R);
+    this.moonFront.addChild(glow, body);
+    const pips: Sprite[] = [];
+    const lbl = text(`${d.key} Detour`, 11, '500', '#ddd6fe', this.dpr, {
+      fontFamily: FONT_MONO,
+    });
+    this.labelLayer.addChild(lbl);
+    for (let i = 0; i < d.runs; i++) {
+      const done = i < d.runsDone;
+      const p = new Sprite(done ? this.tex.disc : this.tex.ring);
+      p.anchor.set(0.5);
+      p.scale.set(done ? 7 / 64 : 8.5 / 128);
+      p.tint = done ? 0xe9d5ff : 0xa78bfa;
+      p.alpha = done ? 1 : 0.8;
+      pips.push(p);
+      this.labelLayer.addChild(p);
+    }
+    this.moon = {
+      root,
+      orbit,
+      trail,
+      body,
+      glow,
+      pips,
+      label: lbl,
+      w,
+      angle: 0.6,
+    };
+  }
+
+  private buildBadge(w: Waypoint, label: string): void {
+    const root = new Container();
+    const t = text(`✓ ${label}`, 10.5, '600', '#6ee7b7', this.dpr, {
+      fontFamily: FONT_MONO,
+      dropShadow: false,
+    });
+    t.anchor.set(0.5);
+    const pad = 7;
+    const g = new Graphics()
+      .roundRect(-t.width / 2 - pad, -10, t.width + pad * 2, 20, 10)
+      .fill({ color: 0x022c22, alpha: 0.85 })
+      .stroke({ width: 1, color: 0x34d399, alpha: 0.8 });
+    root.addChild(g, t);
+    this.labelLayer.addChild(root);
+    this.badges.push({ w, root });
+  }
+
+  private refreshSystemLabel(v: SystemView): void {
+    const p = this.shownProfile();
+    const i = v.sector.index;
+    const open = v.litTarget > 0.5;
+    v.name.style.fill = open ? '#f1f5f9' : '#94a3b8';
+    if (open) {
+      v.sub.text = v.sector.speed
+        ? `★ ${sectorStars(p, i)}  ·  2★ chain`
+        : `★ ${sectorStars(p, i)} / ${v.sector.maxStars}`;
+      v.sub.style.fill = '#fcd34d';
+      v.lock.visible = false;
+    } else {
+      const have = i > 0 ? sectorStars(p, i - 1) : 0;
+      v.sub.text = `${Math.min(have, v.sector.gate ?? 0)} of ${v.sector.gate} ★`;
+      const next = i === frontierSector(p, this.ui.hidden) + 1;
+      v.sub.style.fill = next ? '#fde68a' : '#94a3b8';
+      v.lock.visible = true;
+      v.lock.position.set(-v.sub.width / 2 - 4, 19);
+    }
+  }
+
+  private refreshWaypointLabel(v: WaypointView): void {
+    const open = v.litTarget > 0.5;
+    const stars = this.starsShown(v.w.n);
+    const current = v.w.n === this.ui.profile.current;
+    v.name.style.fill = !open ? '#8391a7' : current ? '#67e8f9' : '#e2e8f0';
+    v.lock.visible = !open;
+    for (const [i, p] of v.pips.entries()) {
+      p.visible = open;
+      p.tint = i < stars ? 0xfbbf24 : 0x334155;
+      p.alpha = i < stars ? 1 : 0.9;
+    }
+  }
+
+  private applySystemLook(v: SystemView): void {
+    const t = v.lit;
+    const c = lerpColor(LOCKED_TINT, v.sector.color, t);
+    v.glow.tint = c;
+    v.glow.alpha = 0.12 + 0.3 * t;
+    v.sun.tint = lerpColor(
+      0x64748b,
+      lerpColor(v.sector.color, 0xffffff, 0.45),
+      t,
+    );
+    v.sun.alpha = (0.5 + 0.5 * t) * (v.sector.speed ? 0.5 : 1);
+    v.spikes.tint = c;
+    v.spikes.alpha = (0.12 + 0.45 * t) * (v.sector.speed ? 0.6 : 1);
+    v.beacon.tint = c;
+    v.orbits.alpha = 0.4 + 0.6 * t;
+  }
+
+  private applyWaypointLook(v: WaypointView): void {
+    const t = v.lit;
+    v.planet.tint = lerpColor(LOCKED_TINT, 0xffffff, t);
+    v.planet.alpha = 0.55 + 0.45 * t;
+    v.glow.alpha = 0.05 + 0.3 * t;
+  }
+
+  // ---------- Camera targets ----------
+
+  /** Where the ship's view is centred on screen. */
+  viewCentre(): { x: number; y: number } {
+    return { x: this.W * 0.47, y: HUD_H + (this.H - HUD_H) * 0.46 };
+  }
+  /** The galaxy fits between the HUD and the bottom row (Co-pilot, switcher, black hole). */
+  private galaxyBox(): { top: number; bottom: number } {
+    return { top: HUD_H + 16, bottom: this.H - (this.chrome ? 104 : 70) };
+  }
+  galaxyScale(): number {
+    const b = GALAXY_BOUNDS;
+    const box = this.galaxyBox();
+    return Math.min((this.W * 0.96) / b.w, (box.bottom - box.top) / b.h);
+  }
+  systemScale(): number {
+    return Math.max(
+      0.75,
+      Math.min(2.2, Math.min(this.W * 0.85, this.H - HUD_H) / 640),
+    );
+  }
+  galaxyView(sector: number): Camera {
+    const s = SECTORS[sector];
+    const k = 0.12;
+    const vc = this.viewCentre();
+    // Keep the galaxy centred in the window, leaning a little toward the selected system.
+    const offX = (this.W / 2 - vc.x) / this.galaxyScale();
+    const box = this.galaxyBox();
+    const offY = ((box.top + box.bottom) / 2 - vc.y) / this.galaxyScale();
+    return {
+      x: GALAXY_BOUNDS.cx - offX + (s.x - GALAXY_BOUNDS.cx) * k,
+      y: GALAXY_BOUNDS.cy - offY + (s.y - GALAXY_BOUNDS.cy) * k,
+      s: this.galaxyScale(),
+    };
+  }
+  systemView(n: number): Camera {
+    const w = waypoint(n);
+    return { x: w.x, y: w.y, s: this.systemScale() };
+  }
+  /** 0 at galaxy zoom, 1 at system zoom. */
+  zoomMix(s = this.camera.s): number {
+    const g = Math.log(this.galaxyScale());
+    const y = Math.log(this.systemScale());
+    return clamp01((Math.log(s) - g) / (y - g));
+  }
+
+  toScreen(x: number, y: number): { x: number; y: number } {
+    const vc = this.viewCentre();
+    return {
+      x: vc.x + (x - this.camera.x) * this.camera.s,
+      y: vc.y + (y - this.camera.y) * this.camera.s,
+    };
+  }
+
+  /** Where the card pins: the selected Waypoint (system) or system (galaxy), on screen. */
+  anchor(): { x: number; y: number; r: number; zoom: Zoom } {
+    if (this.ui.zoom === 'system') {
+      const w = waypoint(this.ui.waypoint);
+      const p = this.toScreen(w.x, w.y);
+      return { ...p, r: w.radius * this.camera.s, zoom: 'system' };
+    }
+    const s = SECTORS[this.ui.sector];
+    const p = this.toScreen(s.x, s.y);
+    return { ...p, r: 26, zoom: 'galaxy' };
+  }
+
+  private layout(): void {
+    const app = this.app;
+    if (!app) return;
+    this.stars.resize(this.W, this.H);
+    this.dim.clear().rect(0, 0, this.W, this.H).fill({ color: 0x020617 });
+    this.dim.alpha = this.dimAlpha;
+    this.fade.clear().rect(0, 0, this.W, this.H).fill({ color: 0x000000 });
+    this.blackHole.root.position.set(this.W - 58, this.H - 58);
+    const b = copilotBottom(this.chrome);
+    this.copilot.root.position.set(
+      COPILOT_LEFT + COPILOT_SIZE / 2,
+      this.H - b - COPILOT_SIZE / 2,
+    );
+  }
+
+  private onResize = (): void => {
+    const app = this.app;
+    if (!app) return;
+    this.W = window.innerWidth;
+    this.H = window.innerHeight;
+    app.renderer.resize(this.W, this.H);
+    this.layout();
+    if (!this.transitions.busy) {
+      this.camera =
+        this.ui.zoom === 'system'
+          ? this.systemView(this.ui.waypoint)
+          : this.galaxyView(this.ui.sector);
+      this.prevCamera = copyCamera(this.camera);
+    }
+  };
+
+  // ---------- Frame ----------
+
+  private loop = (now: number): void => {
+    if (this.destroyed) return;
+    this.raf = requestAnimationFrame(this.loop);
+    const t0 = performance.now();
+    const interval = now - this.last;
+    this.last = now;
+    this.meter.push(now, interval, this.lastWork);
+    this.prevCamera = copyCamera(this.camera);
+    this.transitions.step(t0, interval, this.lastWork);
+    if (this.ui.busy !== this.transitions.busy)
+      this.set({ busy: this.transitions.busy });
+    this.update(Math.min(interval, 100));
+    this.app?.render();
+    for (const f of this.frameListeners) f();
+    this.lastWork = performance.now() - t0;
+  };
+
+  private update(dt: number): void {
+    this.time += dt;
+    const t = this.time / 1000;
+    const cam = this.camera;
+    const vc = this.viewCentre();
+    const W = this.W;
+    const H = this.H;
+    const u = this.zoomMix();
+    const galS = this.galaxyScale();
+
+    this.stars.update(cam, this.prevCamera, vc, W, H, dt);
+
+    // World and galaxy transforms.
+    for (const layer of [this.world, this.galaxyLayer]) {
+      layer.scale.set(cam.s);
+      layer.position.set(vc.x - cam.x * cam.s, vc.y - cam.y * cam.s);
+    }
+    this.haze.alpha = 0.85 - 0.55 * u;
+    this.dust.alpha = 1 - smoothstep(0.05, 0.55, u);
+    this.galaxyRoute.alpha = 1 - smoothstep(0.35, 0.8, u);
+    // Planets are specks at galaxy zoom: keep them faint so they don't sit on the labels.
+    this.planetLayer.alpha = 0.3 + 0.7 * smoothstep(0.3, 0.85, u);
+
+    // Systems.
+    for (const v of this.systems) {
+      if (v.lit !== v.litTarget) {
+        v.lit +=
+          Math.sign(v.litTarget - v.lit) *
+          Math.min(Math.abs(v.litTarget - v.lit), dt / 600);
+        this.applySystemLook(v);
+      }
+      const p = this.toScreen(v.sector.x, v.sector.y);
+      const on = p.x > -400 && p.x < W + 400 && p.y > -400 && p.y < H + 400;
+      v.root.visible = on;
+      v.spikes.rotation = t * 0.03 + v.sector.index;
+      v.spikes.scale.set(
+        (230 / 256) * (1 + 0.04 * Math.sin(t * 1.7 + v.sector.index)),
+      );
+      // Beacon: a constant-size glow on screen at galaxy zoom.
+      const beaconPx =
+        (v.lit > 0.5 ? 34 : 20) * (1 + 0.06 * Math.sin(t * 2 + v.sector.index));
+      v.beacon.position.set(v.sector.x, v.sector.y);
+      v.beacon.scale.set(beaconPx / 64 / cam.s);
+      v.beacon.alpha = (0.35 + 0.5 * v.lit) * (1 - smoothstep(0.15, 0.6, u));
+      v.route.alpha = smoothstep(0.25, 0.75, u) * (0.6 + 0.4 * v.lit);
+      v.orbits.alpha =
+        (0.35 + 0.65 * smoothstep(0.2, 0.8, u)) * (0.4 + 0.6 * v.lit);
+      const la = 1 - smoothstep(0.22, 0.55, u);
+      v.label.visible = la > 0.01;
+      if (v.label.visible) {
+        const selected =
+          this.ui.zoom === 'galaxy' && this.ui.sector === v.sector.index;
+        v.label.alpha = la * (selected ? 1 : 0.86);
+        v.hint.visible = selected && this.ui.cardShown;
+        v.hint.alpha = 0.75 + 0.25 * Math.sin(t * 3);
+        v.label.position.set(Math.round(p.x), Math.round(p.y + 22));
+      }
+    }
+
+    // Waypoints.
+    const wa = smoothstep(0.62, 0.95, u);
+    for (const v of this.waypoints) {
+      if (v.lit !== v.litTarget) {
+        v.lit +=
+          Math.sign(v.litTarget - v.lit) *
+          Math.min(Math.abs(v.litTarget - v.lit), dt / 600);
+        this.applyWaypointLook(v);
+      }
+      const p = this.toScreen(v.w.x, v.w.y);
+      const r = v.w.radius * cam.s;
+      const on =
+        wa > 0.01 && p.x > -80 && p.x < W + 80 && p.y > -60 && p.y < H + 60;
+      v.label.visible = on;
+      if (v.w.n === this.ui.profile.current && v.lit > 0.5) {
+        v.glow.alpha = 0.3 + 0.18 * Math.sin(t * 2.4);
+      }
+      if (!on) continue;
+      v.label.alpha = wa;
+      v.label.position.set(Math.round(p.x), Math.round(p.y + r + 7));
+      if (v.pop > 0) {
+        v.pop = Math.max(0, v.pop - dt / 700);
+        const stars = this.starsShown(v.w.n);
+        const pip = v.pips[stars - 1];
+        if (pip)
+          pip.scale.set(
+            (10 / 64) * (1 + 1.4 * Math.sin(Math.PI * (1 - v.pop)) * v.pop),
+          );
+      }
+    }
+    for (const c of this.chainMarks) {
+      const p = this.toScreen((c.a.x + c.b.x) / 2, (c.a.y + c.b.y) / 2);
+      const mid = {
+        x: (c.a.x + c.b.x) / 2 - SECTORS[c.a.sector].x,
+        y: (c.a.y + c.b.y) / 2 - SECTORS[c.a.sector].y,
+      };
+      const ml = Math.hypot(mid.x, mid.y) || 1;
+      c.t.position.set(
+        Math.round(p.x + (mid.x / ml) * 22),
+        Math.round(p.y + (mid.y / ml) * 22),
+      );
+      c.t.alpha = wa;
+      c.t.visible = wa > 0.01;
+    }
+
+    // The Detour moon: a tilted orbit, behind the planet on its far side.
+    if (this.moon) {
+      const m = this.moon;
+      m.angle += (dt / 1000) * 0.9;
+      const R = m.w.radius * 3.1;
+      const mx = m.w.x + Math.cos(m.angle) * R;
+      const my = m.w.y + Math.sin(m.angle) * R * 0.42;
+      m.trail.rotation = m.angle;
+      const behind = Math.sin(m.angle) < 0;
+      const parent = behind ? this.moonBack : this.moonFront;
+      if (m.body.parent !== parent) {
+        parent.addChild(m.glow, m.body);
+      }
+      const depth = 0.85 + 0.15 * Math.sin(m.angle);
+      m.body.position.set(mx, my);
+      m.body.scale.set(((m.w.radius * 0.42) / PLANET_R) * depth);
+      m.body.rotation = -m.angle * 0.3;
+      m.glow.position.set(mx, my);
+      m.glow.alpha = 0.45 + 0.15 * Math.sin(t * 3);
+      const p = this.toScreen(m.w.x, m.w.y);
+      const vis = wa > 0.01;
+      const top = p.y - m.w.radius * cam.s * 1.6 - 14;
+      m.label.visible = vis;
+      m.label.alpha = wa;
+      m.label.position.set(Math.round(p.x), Math.round(top - 26));
+      for (const [i, pip] of m.pips.entries()) {
+        pip.visible = vis;
+        pip.alpha =
+          wa * (i < (this.ui.profile.detour?.runsDone ?? 0) ? 1 : 0.85);
+        pip.position.set(
+          Math.round(p.x + (i - (m.pips.length - 1) / 2) * 13),
+          Math.round(top),
+        );
+      }
+    }
+    for (const b of this.badges) {
+      const p = this.toScreen(b.w.x, b.w.y);
+      b.root.visible = wa > 0.01;
+      b.root.alpha = wa;
+      b.root.position.set(
+        Math.round(p.x),
+        Math.round(p.y - b.w.radius * cam.s - 18),
+      );
+    }
+
+    // Unlock pulses.
+    for (const pulse of [...this.pulses]) {
+      pulse.age += dt;
+      const k = pulse.age / pulse.life;
+      if (k >= 1) {
+        pulse.sprite.destroy();
+        this.pulses = this.pulses.filter((x) => x !== pulse);
+        continue;
+      }
+      const p = this.toScreen(pulse.wx, pulse.wy);
+      pulse.sprite.position.set(p.x, p.y);
+      pulse.sprite.scale.set((pulse.size * ease.outCubic(k)) / 250);
+      pulse.sprite.alpha = (1 - k) ** 1.5 * 0.85;
+    }
+
+    // Reticle: follows the selection on screen, softly.
+    const a = this.anchor();
+    const rs = this.reticleState;
+    const target = a.zoom === 'system' ? Math.max(24, a.r * 1.75) : 30;
+    const f = 1 - Math.exp(-dt / 70);
+    rs.x += (a.x - rs.x) * f;
+    rs.y += (a.y - rs.y) * f;
+    rs.r += (target - rs.r) * f;
+    rs.a += ((this.fadeAlpha > 0.5 ? 0 : 1) - rs.a) * f;
+    this.reticle.position.set(rs.x, rs.y);
+    this.reticle.rotation = t * 0.35;
+    this.reticle.scale.set((rs.r / 64) * (1 + 0.04 * Math.sin(t * 3)));
+    this.reticle.alpha = rs.a * (0.7 + 0.2 * Math.sin(t * 3));
+    this.reticleGlow.position.set(rs.x, rs.y);
+    this.reticleGlow.scale.set((rs.r * 1.6) / 64);
+    this.reticleGlow.alpha = rs.a * 0.18;
+
+    // Black hole.
+    const bh = this.blackHole;
+    bh.discA.rotation = t * 0.8;
+    bh.discB.rotation = t * 1.7;
+    bh.pulse = Math.max(0, bh.pulse - dt / 500);
+    const bhs =
+      1 +
+      0.12 * bh.hover +
+      0.35 * Math.sin(Math.PI * (1 - bh.pulse)) * (bh.pulse > 0 ? 1 : 0);
+    bh.root.scale.set(bhs);
+    bh.glow.alpha = 0.5 + 0.12 * Math.sin(t * 1.3) + 0.3 * bh.hover;
+    bh.label.alpha = 0.6 + 0.4 * bh.hover;
+    for (const p of bh.particles) {
+      p.a += (dt / 1000) * (60 / p.r ** 1.25) * 2.4;
+      p.r -= (dt / 1000) * (6 + 220 / p.r);
+      if (p.r < 11) {
+        p.r = 46 + (p.a % 1) * 12;
+      }
+      p.s.position.set(Math.cos(p.a) * p.r, Math.sin(p.a) * p.r * 0.9);
+      const k = clamp01((p.r - 11) / 12);
+      p.s.alpha = k * clamp01((60 - p.r) / 14) * 0.95;
+      p.s.scale.set(((2.2 + (1 - k) * 1.5) / 64) * 4);
+    }
+
+    // Co-pilot portrait: a hologram that flickers, blinks and speaks.
+    const cp = this.copilot;
+    cp.ring.rotation = -t * 0.4;
+    cp.frame.alpha = 0.88 + 0.08 * Math.sin(t * 13) * Math.sin(t * 3.1);
+    const blink = t % 4.2 < 0.12;
+    cp.face.scale.set(0.46, blink ? 0.06 : 0.46);
+    cp.face.position.y = -6 + Math.sin(t * 1.6) * 1.2;
+    const speaking = this.time < cp.speakUntil;
+    for (const [i, b] of cp.bars.entries()) {
+      const amp = speaking
+        ? 3 + 9 * Math.abs(Math.sin(t * (9 + i * 2.3) + i))
+        : 2.5 + Math.sin(t * 2 + i) * 0.5;
+      b.height = amp;
+      b.alpha = speaking ? 1 : 0.6;
+    }
+
+    this.dim.alpha = this.dimAlpha;
+    this.fade.alpha = this.fadeAlpha;
+    this.fade.visible = this.fadeAlpha > 0.001;
+  }
+
+  // ---------- Transitions ----------
+
+  private fly(
+    name: string,
+    to: Camera,
+    ms: number,
+    rho: number,
+    easing = ease.inOutCubic,
+  ): Promise<boolean> {
+    const from = copyCamera(this.camera);
+    const path = flightPath(from, to, this.W, rho);
+    return this.transitions.tween(name, ms, (t) => {
+      this.camera = path(easing(t));
+    });
+  }
+
+  /** How far a jump between systems pulls back: about 40% of the way out to the galaxy. */
+  private jumpScale(): number {
+    return Math.exp(
+      Math.log(this.galaxyScale()) * 0.6 + Math.log(this.systemScale()) * 0.4,
+    );
+  }
+
+  private jump(name: string, to: Camera, ms: number): Promise<boolean> {
+    const path = jumpPath(copyCamera(this.camera), to, this.jumpScale());
+    return this.transitions.tween(name, ms, (t) => {
+      this.camera = path(t);
+    });
+  }
+
+  /** The opening: the galaxy, then the ship flies itself to the next thing to do. About 2 s, unskippable. */
+  /**
+   * Draw every label and sprite once, invisibly, so their textures reach the
+   * GPU now and not as a hitch mid-flight.
+   */
+  private warm(): void {
+    const app = this.app;
+    if (!app) return;
+    const hidden: Container[] = [];
+    for (const c of this.labelLayer.children) {
+      if (!c.visible) hidden.push(c);
+      c.visible = true;
+    }
+    const alpha = this.labelLayer.alpha;
+    this.labelLayer.alpha = 0.001;
+    app.render();
+    this.labelLayer.alpha = alpha;
+    for (const c of hidden) c.visible = false;
+  }
+
+  private async opening(): Promise<void> {
+    this.warm();
+    const ui = this.ui;
+    const start = this.galaxyView(ui.sector);
+    start.x = GALAXY_BOUNDS.cx;
+    start.y = GALAXY_BOUNDS.cy;
+    start.s = this.galaxyScale() * 0.8;
+    this.camera = start;
+    this.prevCamera = copyCamera(start);
+    this.fadeAlpha = 1;
+    const target = this.systemView(ui.profile.current);
+    await this.transitions.sequence('opening', async (alive) => {
+      // A few black frames first, so the GPU's first uploads don't land in the flight.
+      if (!(await this.transitions.hold('preroll', 180)) || !alive()) return;
+      const path = flightPath(start, target, this.W, 1.25);
+      const ok = await this.transitions.tween('opening-zoom', 2000, (t) => {
+        this.fadeAlpha = 1 - smoothstep(0, 0.22, t);
+        const k = clamp01((t - 0.12) / 0.88);
+        this.camera = path(ease.inOutCubic(k));
+      });
+      if (!ok || !alive()) return;
+      this.set({
+        zoom: 'system',
+        sector: waypoint(ui.profile.current).sector,
+        waypoint: ui.profile.current,
+        cardShown: !ui.profile.sectorOpens,
+      });
+      if (ui.profile.sectorOpens) {
+        await this.sectorOpens(alive);
+        return;
+      }
+      this.say(ui.profile.copilot);
+      await this.transitions.hold('panel-in', 330);
+    });
+  }
+
+  /** The gate just reached: the last Star lands, the jump drive charges, and the ship flies across the galaxy to the new system. */
+  private async sectorOpens(alive: () => boolean): Promise<void> {
+    const ev = this.ui.profile.sectorOpens;
+    if (!ev) return;
+    this.say(this.ui.profile.copilot);
+    if (!(await this.transitions.hold('panel-in', 330)) || !alive()) return;
+    // The Star arrives on the Waypoint and in the gauge.
+    const override = { ...this.ui.starOverride };
+    delete override[ev.gain.waypoint];
+    this.set({ starOverride: override });
+    const wv = this.waypoints.find((v) => v.w.n === ev.gain.waypoint);
+    if (wv) {
+      wv.pop = 1;
+      this.refreshWaypointLabel(wv);
+    }
+    this.set({ gauge: { ...this.gaugeFor(this.ui), charged: true } });
+    if (!(await this.transitions.hold('gate-charge', 1100)) || !alive()) return;
+    this.set({ copilot: null, cardShown: false });
+    if (!(await this.transitions.hold('panel-out', 220)) || !alive()) return;
+    // The flight. The new system lights up as the ship approaches.
+    const target = SECTORS[ev.sector].waypoints[0].n;
+    const to = this.systemView(target);
+    let lit = false;
+    const from = copyCamera(this.camera);
+    const path = jumpPath(from, to, this.jumpScale());
+    const ok = await this.transitions.tween('sector-flight', 1800, (t) => {
+      this.camera = path(t);
+      if (!lit && t > 0.42) {
+        lit = true;
+        this.reveal(ev.sector);
+      }
+    });
+    if (!ok || !alive()) return;
+    this.set({
+      zoom: 'system',
+      sector: ev.sector,
+      waypoint: target,
+      cardShown: true,
+      gauge: this.gaugeFor(this.ui),
+    });
+    this.say(ev.arrival);
+    await this.transitions.hold('panel-in', 330);
+  }
+
+  /** A hidden Sector opens: its star and first Waypoint light up with a pulse. */
+  private reveal(sector: number): void {
+    this.set({ hidden: undefined });
+    const sv = this.systems[sector];
+    sv.litTarget = 1;
+    this.refreshSystemLabel(sv);
+    for (const v of this.systems) this.refreshSystemLabel(v);
+    for (const v of this.waypoints) {
+      const open = this.isOpen(v.w.n);
+      v.litTarget = open ? 1 : 0;
+      this.refreshWaypointLabel(v);
+    }
+    // Rebuild the routes so the new segment shows lit (cheap: a few Graphics).
+    this.redrawRoutes();
+    for (const [size, life] of [
+      [700, 1500],
+      [420, 1100],
+    ]) {
+      const s = new Sprite(this.tex.pulse);
+      s.anchor.set(0.5);
+      s.tint = SECTORS[sector].color;
+      s.blendMode = 'add' as BLEND_MODES;
+      this.screenFx.addChild(s);
+      this.pulses.push({
+        sprite: s,
+        age: 0,
+        life,
+        size,
+        wx: SECTORS[sector].x,
+        wy: SECTORS[sector].y,
+      });
+    }
+  }
+
+  private redrawRoutes(): void {
+    // Simplest: rebuild content keeps the camera and state; labels re-made. Cheap enough for a one-off moment.
+    const lits = this.systems.map((v) => v.lit);
+    const wlits = this.waypoints.map((v) => v.lit);
+    const moonAngle = this.moon?.angle;
+    this.buildContent();
+    for (const [i, v] of this.systems.entries()) {
+      v.lit = lits[i];
+      this.applySystemLook(v);
+    }
+    for (const [i, v] of this.waypoints.entries()) {
+      v.lit = wlits[i];
+      this.applyWaypointLook(v);
+    }
+    if (this.moon && moonAngle !== undefined) this.moon.angle = moonAngle;
+  }
+
+  private say(line: CopilotLine | null): void {
+    this.set({ copilot: line, copilotId: this.ui.copilotId + 1 });
+    if (line) this.copilot.speakUntil = this.time + 600 + line.text.length * 22;
+  }
+
+  /** Move to a Waypoint: a glide in the system, a flight across the galaxy, or a zoom in from the galaxy. */
+  private goTo(n: number): Promise<boolean> {
+    const w = waypoint(n);
+    const fromZoom = this.ui.zoom;
+    const sameSystem =
+      fromZoom === 'system' && w.sector === waypoint(this.ui.waypoint).sector;
+    const name =
+      fromZoom === 'galaxy'
+        ? 'zoom-in'
+        : sameSystem
+          ? 'glide'
+          : 'sector-flight';
+    return this.transitions.sequence(name, async (alive) => {
+      this.set({ cardShown: false });
+      const to = this.systemView(n);
+      const ok =
+        name === 'glide'
+          ? await this.fly('glide-move', to, 620, 1.0, ease.inOutSine)
+          : name === 'zoom-in'
+            ? await this.fly('zoom-in-move', to, 1000, 1.2)
+            : await this.jump('sector-flight-move', to, 1500);
+      if (!ok || !alive()) return;
+      this.set({
+        zoom: 'system',
+        sector: w.sector,
+        waypoint: n,
+        cardShown: true,
+      });
+      await this.transitions.hold('panel-in', 300);
+    });
+  }
+
+  zoomIn(): boolean {
+    if (this.transitions.busy || this.ui.zoom !== 'galaxy') return false;
+    void this.goTo(
+      focusWaypoint(this.shownProfile(), this.ui.sector, this.ui.hidden),
+    );
+    return true;
+  }
+
+  zoomOut(): boolean {
+    if (this.transitions.busy || this.ui.zoom !== 'system') return false;
+    void this.transitions.sequence('zoom-out', async (alive) => {
+      this.set({ cardShown: false });
+      const ok = await this.fly(
+        'zoom-out-move',
+        this.galaxyView(this.ui.sector),
+        1000,
+        1.2,
+      );
+      if (!ok || !alive()) return;
+      this.set({ zoom: 'galaxy', cardShown: true });
+      await this.transitions.hold('panel-in', 300);
+    });
+    return true;
+  }
+
+  selectSystem(i: number): boolean {
+    if (this.transitions.busy || this.ui.zoom !== 'galaxy') return false;
+    if (i < 0 || i >= SECTORS.length) return false;
+    if (i === this.ui.sector) return true;
+    void this.transitions.sequence('glide-galaxy', async (alive) => {
+      this.set({ cardShown: false, sector: i });
+      const ok = await this.fly(
+        'glide-galaxy-move',
+        this.galaxyView(i),
+        520,
+        1.0,
+        ease.inOutSine,
+      );
+      if (!ok || !alive()) return;
+      this.set({ cardShown: true });
+      await this.transitions.hold('panel-in', 300);
+    });
+    return true;
+  }
+
+  glideTo(n: number): boolean {
+    if (this.transitions.busy) return false;
+    if (n < 1 || n > WAYPOINTS.length) return false;
+    if (this.ui.zoom === 'system' && n === this.ui.waypoint) return true;
+    void this.goTo(n);
+    return true;
+  }
+
+  /** Arrow keys: the next or previous Waypoint in this system, or system in the galaxy. */
+  move(dir: 1 | -1): boolean {
+    if (this.ui.zoom === 'galaxy')
+      return this.selectSystem(this.ui.sector + dir);
+    const w = waypoint(this.ui.waypoint);
+    const list = SECTORS[w.sector].waypoints;
+    const next = list[w.index + dir];
+    if (!next) return false;
+    return this.glideTo(next.n);
+  }
+
+  pressChip(i: number): boolean {
+    if (this.transitions.busy) return false;
+    const chip = this.ui.copilot?.chips[i];
+    if (!chip) return false;
+    this.act(chip.action);
+    return true;
+  }
+
+  /** The card's [Fly] button. */
+  pressFly(n: number): boolean {
+    if (this.transitions.busy) return false;
+    this.act({ kind: 'fly', n });
+    return true;
+  }
+
+  private act(a: ChipAction): void {
+    if (a.kind === 'say') {
+      void this.transitions.sequence('bubble', async () => {
+        this.set({ copilot: null });
+        await this.transitions.hold('bubble-out', 160);
+        this.say(a.line);
+        await this.transitions.hold('bubble-in', 330);
+      });
+      return;
+    }
+    if (a.kind === 'jump') {
+      this.glideTo(SECTORS[a.sector].waypoints[0].n);
+      return;
+    }
+    const n = a.n;
+    const label =
+      a.kind === 'detour' ? 'Detour Run' : `${waypoint(n).name} Run`;
+    void this.transitions.sequence('fly-chip', async (alive) => {
+      if (this.ui.zoom !== 'system' || this.ui.waypoint !== n) {
+        const ok = await this.goToInner(n);
+        if (!ok || !alive()) return;
+      }
+      await this.launchStub(label);
+    });
+  }
+
+  /** goTo without its own lock (inside a sequence already holding one). */
+  private async goToInner(n: number): Promise<boolean> {
+    const w = waypoint(n);
+    const fromZoom = this.ui.zoom;
+    const sameSystem =
+      fromZoom === 'system' && w.sector === waypoint(this.ui.waypoint).sector;
+    this.set({ cardShown: false });
+    const to = this.systemView(n);
+    const ok =
+      fromZoom === 'galaxy'
+        ? await this.fly('zoom-in-move', to, 1000, 1.2)
+        : sameSystem
+          ? await this.fly('glide-move', to, 620, 1.0, ease.inOutSine)
+          : await this.jump('sector-flight-move', to, 1500);
+    if (!ok) return false;
+    this.set({
+      zoom: 'system',
+      sector: w.sector,
+      waypoint: n,
+      cardShown: true,
+    });
+    return true;
+  }
+
+  /** Part 2 replaces this with Waypoint → Run. For now the ship leans in, and a toast says so. */
+  private async launchStub(label: string): Promise<boolean> {
+    const base = copyCamera(this.camera);
+    this.toast(`${label} launches here (part 2 builds Waypoint → Run)`);
+    return this.transitions.tween('launch-stub', 520, (t) => {
+      const k = Math.sin(Math.PI * t) * (t < 0.5 ? ease.outCubic(t * 2) : 1);
+      this.camera = { ...base, s: base.s * (1 + 0.22 * k) };
+    });
+  }
+
+  freeFlight(): boolean {
+    if (this.transitions.busy) return false;
+    this.blackHole.pulse = 1;
+    this.toast('Free Flight: the fall into the black hole comes in part 2');
+    void this.transitions.hold('black-hole-pulse', 500);
+    return true;
+  }
+
+  /** Dim the map under a panel (part 2's Debrief, Pause). */
+  dimTo(alpha: number, ms = 330, name = 'dim'): Promise<boolean> {
+    const from = this.dimAlpha;
+    return this.transitions.tween(name, ms, (t) => {
+      this.dimAlpha = from + (alpha - from) * ease.inOutSine(t);
+    });
+  }
+
+  toast(text: string): void {
+    this.toastId++;
+    this.set({ toast: { text, id: this.toastId } });
+  }
+
+  loadScenario(name: string): void {
+    if (!SCENARIOS[name]) return;
+    this.transitions.cancelAll();
+    this.ui = this.freshUi(name);
+    for (const l of this.listeners) l();
+    const url = new URL(window.location.href);
+    url.searchParams.set('galaxy', name);
+    window.history.replaceState(null, '', url);
+    this.buildContent();
+    this.reticleState.a = 0;
+    void this.opening();
+  }
+
+  cycleScenario(dir: 1 | -1): void {
+    const i = SCENARIO_NAMES.indexOf(this.ui.scenario);
+    const next =
+      SCENARIO_NAMES[(i + dir + SCENARIO_NAMES.length) % SCENARIO_NAMES.length];
+    this.loadScenario(next);
+  }
+
+  // ---------- Input ----------
+
+  private drop(e: Event): void {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    this.set({ droppedKeys: this.ui.droppedKeys + 1 });
+  }
+
+  private onKey = (e: KeyboardEvent): void => {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'))
+      return;
+    // The prototype's own chrome: scenario cycling (Shift + arrows, or [ and ]).
+    if (
+      (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) ||
+      e.key === '[' ||
+      e.key === ']'
+    ) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this.cycleScenario(e.key === 'ArrowLeft' || e.key === '[' ? -1 : 1);
+      return;
+    }
+    const handled = [
+      'Enter',
+      'Escape',
+      'ArrowLeft',
+      'ArrowRight',
+      'ArrowUp',
+      'ArrowDown',
+      ' ',
+    ];
+    if (!handled.includes(e.key)) return;
+    if (this.transitions.busy || e.repeat) {
+      this.drop(e);
+      return;
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.key === 'Enter') this.pressChip(0);
+    else if (e.key === 'Escape') this.zoomOut();
+    else if (e.key === ' ') this.zoomIn();
+    else this.move(e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1);
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    if (this.transitions.busy) {
+      this.wheelAcc = 0;
+      return;
+    }
+    this.wheelAcc += e.deltaY;
+    window.clearTimeout(this.wheelTimer);
+    this.wheelTimer = window.setTimeout(() => {
+      this.wheelAcc = 0;
+    }, 200);
+    if (this.wheelAcc < -40) {
+      this.wheelAcc = 0;
+      this.zoomIn();
+    } else if (this.wheelAcc > 40) {
+      this.wheelAcc = 0;
+      this.zoomOut();
+    }
+  };
+
+  private hitTest(
+    x: number,
+    y: number,
+  ):
+    | { kind: 'waypoint'; n: number }
+    | { kind: 'system'; i: number }
+    | { kind: 'blackhole' }
+    | null {
+    const bh = this.blackHole.root.position;
+    if (Math.hypot(x - bh.x, y - bh.y) < 40) return { kind: 'blackhole' };
+    if (this.ui.zoom === 'system') {
+      let best: { n: number; d: number } | null = null;
+      for (const w of WAYPOINTS) {
+        const p = this.toScreen(w.x, w.y);
+        const d = Math.hypot(p.x - x, p.y - y);
+        const reach = Math.max(24, w.radius * this.camera.s + 12);
+        if (d < reach && (!best || d < best.d)) best = { n: w.n, d };
+      }
+      return best ? { kind: 'waypoint', n: best.n } : null;
+    }
+    let best: { i: number; d: number } | null = null;
+    for (const s of SECTORS) {
+      const p = this.toScreen(s.x, s.y);
+      const d = Math.hypot(p.x - x, p.y - y);
+      const dx = Math.abs(p.x - x);
+      const dy = y - p.y;
+      if ((d < 46 || (dx < 75 && dy > 0 && dy < 70)) && (!best || d < best.d))
+        best = { i: s.index, d };
+    }
+    return best ? { kind: 'system', i: best.i } : null;
+  }
+
+  private onPointerDown = (e: PointerEvent): void => {
+    if (e.button !== 0) return;
+    if (this.transitions.busy) {
+      this.drop(e);
+      return;
+    }
+    this.drag = {
+      x: e.clientX,
+      y: e.clientY,
+      cam: copyCamera(this.camera),
+      moved: false,
+    };
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (this.drag) {
+      const dx = e.clientX - this.drag.x;
+      const dy = e.clientY - this.drag.y;
+      if (!this.drag.moved && Math.hypot(dx, dy) > 5) this.drag.moved = true;
+      if (this.drag.moved && !this.transitions.busy) {
+        this.camera = {
+          ...this.drag.cam,
+          x: this.drag.cam.x - dx / this.camera.s,
+          y: this.drag.cam.y - dy / this.camera.s,
+        };
+        this.canvas.style.cursor = 'grabbing';
+      }
+      return;
+    }
+    if (e.target !== this.canvas) return;
+    const hit = this.hitTest(e.clientX, e.clientY);
+    this.blackHole.hover = hit?.kind === 'blackhole' ? 1 : 0;
+    this.canvas.style.cursor = hit ? 'pointer' : 'grab';
+  };
+
+  private onPointerUp = (e: PointerEvent): void => {
+    const drag = this.drag;
+    this.drag = null;
+    if (!drag) return;
+    this.canvas.style.cursor = 'grab';
+    if (drag.moved || this.transitions.busy) return;
+    const hit = this.hitTest(e.clientX, e.clientY);
+    if (!hit) return;
+    if (hit.kind === 'blackhole') this.freeFlight();
+    else if (hit.kind === 'waypoint') this.glideTo(hit.n);
+    else if (hit.i === this.ui.sector) this.zoomIn();
+    else this.selectSystem(hit.i);
+  };
+
+  // ---------- Debug API (for the Playwright recorder) ----------
+
+  private debugLayers(): Record<string, Container> {
+    return {
+      farStars: this.stars.back.children[0] as Container,
+      nebulae: this.stars.back.children[1] as Container,
+      starLayers: this.stars.back,
+      galaxy: this.galaxyLayer,
+      world: this.world,
+      streaks: this.stars.front,
+      labels: this.labelLayer,
+      screenFx: this.screenFx,
+      chrome: this.chromeLayer,
+    };
+  }
+
+  private installDebug(): void {
+    const api = {
+      scenarios: SCENARIO_NAMES,
+      setScenario: (name: string) => this.loadScenario(name),
+      state: () => ({
+        scenario: this.ui.scenario,
+        zoom: this.ui.zoom,
+        sector: this.ui.sector,
+        waypoint: this.ui.waypoint,
+        camera: copyCamera(this.camera),
+        zoomMix: this.zoomMix(),
+        busy: this.transitions.busy,
+        transitions: this.transitions.names,
+        cardShown: this.ui.cardShown,
+        copilot: this.ui.copilot?.text ?? null,
+        chips: this.ui.copilot?.chips.map((c) => c.label) ?? [],
+        droppedKeys: this.ui.droppedKeys,
+        viewport: { w: this.W, h: this.H, dpr: this.dpr },
+        renderer: this.app?.renderer.name,
+      }),
+      frames: () => this.meter.stats(),
+      transitionStats: () => [...this.transitions.records],
+      resetTransitionStats: () => {
+        this.transitions.records.length = 0;
+      },
+      zoomIn: () => this.zoomIn(),
+      zoomOut: () => this.zoomOut(),
+      glideTo: (n: number) => this.glideTo(n),
+      selectSystem: (i: number) => this.selectSystem(i),
+      move: (dir: 1 | -1) => this.move(dir),
+      pressChip: (i: number) => this.pressChip(i),
+      freeFlight: () => this.freeFlight(),
+      dimTo: (a: number, ms?: number) => this.dimTo(a, ms),
+      layers: () => Object.keys(this.debugLayers()),
+      setLayerVisible: (name: string, visible: boolean) => {
+        const l = this.debugLayers()[name];
+        if (l) l.visible = visible;
+      },
+      idle: () =>
+        new Promise<void>((resolve) => {
+          const check = () =>
+            this.transitions.busy ? requestAnimationFrame(check) : resolve();
+          check();
+        }),
+    };
+    (window as unknown as { __galaxy: typeof api }).__galaxy = api;
+  }
+}

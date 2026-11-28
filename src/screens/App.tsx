@@ -14,6 +14,10 @@ import { Debrief } from './Debrief';
 import { GlobalCosmicBackground } from './GlobalCosmicBackground';
 import { useGameState } from '../app/useGameState';
 import type { Screen } from '../game/machine';
+import {
+  GalaxyPrototype,
+  isGalaxyPrototype,
+} from './galaxyPrototype/GalaxyPrototype';
 
 /**
  * The starfield behind everything. It selects the two fields that speed it up
@@ -55,7 +59,12 @@ function overlayFor(screen: Screen): ComponentType | undefined {
   return screen in OVERLAYS ? OVERLAYS[screen as OverlayScreen] : undefined;
 }
 
+/** PROTOTYPE (#199): the Galaxy Map journey, full window, dev builds only. */
 export default function App() {
+  return isGalaxyPrototype() ? <GalaxyPrototype /> : <GameApp />;
+}
+
+function GameApp() {
   const headerRef = useHeaderHeight();
 
   // App selects only what it shows itself. The Run's moving fields (Drones,
