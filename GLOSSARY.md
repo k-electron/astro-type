@@ -19,7 +19,7 @@ One place on the Path, adding one small new thing: a pair of keys, a Shift or a 
 _Avoid_: Step, level, lesson
 
 **Detour**:
-A short run of Stages built for what is holding the player back, which leaves the Waypoint they are working on and returns to it, using only keys learned by then. It ends once its own last Run shows that target improved, or after a few Runs. It earns no Stars.
+A short run of Stages built for what is holding the player back, which leaves the Waypoint they are working on and returns to it, using only keys learned by then. It ends once two of its Runs in a row show that target improved, or after a few Runs. It earns no Stars.
 _Avoid_: Loop, reinforcement loop, remedial lesson
 
 **Stage**:
@@ -31,7 +31,7 @@ The shape every **Stage** of a **Waypoint** runs through: known keys, a few seco
 _Avoid_: Lesson plan, progression
 
 **Target**:
-What a **Stage** is built to work on: one or more keys, a **Mix-up**, a finger, a row, a hand or **Opposite-hand Shift**. A **Waypoint**'s Stages work on its new keys; a **Detour**'s work on what is holding the player back.
+What a **Stage** is built to work on: one or more keys, a **Mix-up**, a finger, a row, a hand, **Opposite-hand Shift** or the rare letters taken together. A **Waypoint**'s Stages work on its new keys; a **Detour**'s work on what is holding the player back.
 _Avoid_: Focus, weakness, target keys
 
 **Recipe**:
@@ -45,6 +45,10 @@ _Avoid_: Bank, pool, corpus
 **Word list**:
 The real words any **Stage** may use, each checked once before it joins.
 _Avoid_: Dictionary, vocabulary, lexicon
+
+**Navigator**:
+What chooses the player's next flight from their **Stars** and **Logbook**, and says why: mostly a **Waypoint**, sometimes a **Detour**. It only suggests; the player can still fly anything open.
+_Avoid_: Orchestrator, coach, planner, AI
 
 ### Play
 
@@ -143,12 +147,16 @@ Everything the game remembers about the player between visits: the Stars on each
 _Avoid_: Account, player data, user
 
 **Logbook**:
-The player's typing, kept in the Profile: a summary of each cleared Run from the last eight weeks, plus lifetime totals, Sector summaries and each key's beginnings and best. It records how the player types, not their progress: Stars and unlocks stay outside it.
+The player's typing, kept in the Profile: a summary of each cleared Run and a note of each **Abandoned Run** from the last eight weeks, plus lifetime totals, Sector summaries and each key's beginnings and best. It records how the player types, not their progress: Stars and unlocks stay outside it.
 _Avoid_: Key stats, telemetry, analytics data, typing record
 
 **Run summary**:
 What the Logbook keeps of one cleared Run: its day, where it was flown (copies of the Sector's and Stage's ids and names, or none for a Free Flight), its numbers and its tallies by key, Mix-up and Letter pair. Summaries older than eight weeks are deleted.
 _Avoid_: Run record, run log
+
+**Abandoned Run**:
+A Run the player left before clearing it, after typing enough that it wasn't a slip. The **Logbook** keeps only a note of where and how far it got; its typing joins no tallies.
+_Avoid_: Quit, failed Run, aborted Run
 
 **Sector summary**:
 What the Logbook keeps for good of one Sector the player has flown: its first and last day, days, Runs and Run Time, speed and accuracy over its first and last three days, the keys first typed in it and a sparkline of its Run speeds. It is keyed by the Sector's id and name as its Runs copied them, in the order the player first reached the Sectors, and a Free Flight never touches one. Analytics shows each as an entry of the logbook.
