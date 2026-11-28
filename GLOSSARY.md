@@ -11,7 +11,7 @@ The Waypoints in order, grouped into Sectors: from the home row through capitals
 _Avoid_: Course, track, curriculum
 
 **Sector**:
-A themed group of Waypoints that covers one stretch of the keyboard, such as the bottom row or the numbers, and ends on a review Waypoint. The last Sector instead builds speed with every key, and has no end.
+A themed group of Waypoints that covers one stretch of the keyboard, such as the bottom row or the numbers, and ends on a review Waypoint. The last Sector instead builds speed with every key, and has no end. On the Galaxy Map, each Sector is a star system.
 _Avoid_: Zone, world, chapter
 
 **Waypoint**:
@@ -47,13 +47,13 @@ The real words any **Stage** may use, each checked once before it joins.
 _Avoid_: Dictionary, vocabulary, lexicon
 
 **Co-pilot**:
-What chooses the player's next flight from their **Stars** and **Logbook**, and says why: mostly a **Waypoint**, sometimes a **Detour**. Its suggestion is the main button on the Debrief, Academy Home and the Galaxy Map; it speaks to the player only at big moments (a Detour offered, passed or run out, easing off, stopping for the day, a fix that held). It only suggests; the player can still fly anything open.
+What chooses the player's next flight from their **Stars** and **Logbook**, and says why: mostly a **Waypoint**, sometimes a **Detour**. It is a character always at the side of the Galaxy Map and the Debrief, speaking in short lines with a choice to press beside each: a routine suggestion in a line or two, and more only at big moments (a Detour offered, passed or run out, easing off, stopping for the day, a fix that held). It only suggests; the player can still fly anything open.
 _Avoid_: Navigator (its earlier name), orchestrator, coach, planner, AI
 
 ### Play
 
 **Run**:
-One attempt at a Stage, from launch until it is cleared or abandoned. Replaying a Stage starts a new Run. Leaving the Flight Deck mid-Run pauses it; going to Academy Home or starting a Stage abandons it.
+One attempt at a Stage, from launch until it is cleared or abandoned. Replaying a Stage starts a new Run. Leaving the Flight Deck mid-Run pauses it; going home to the Galaxy Map or starting a Stage abandons it.
 _Avoid_: Session, attempt, mission
 
 **Flight Deck**:
@@ -228,17 +228,13 @@ _Avoid_: Drone skin
 
 ### Screens
 
-**Academy Home**:
-The title screen the game opens on.
-_Avoid_: Menu, main menu, home screen
-
 **Pause Menu**:
 The screen shown over the Flight Deck while a Run is paused.
 _Avoid_: Pause screen, paused screen
 
 **Galaxy Map**:
-The screen for choosing a Stage from the Sectors.
-_Avoid_: Stage select, level select, galaxy sectors
+The star map the game opens on, seen from the ship: the Sectors as star systems along the Path, each holding its Waypoints. Every other screen is reached from it and returns to it.
+_Avoid_: Academy Home (the title screen it replaced), stage select, level select, galaxy sectors, home screen
 
 **Hangar**:
 The screen for spending Credits on Cosmetics.
@@ -253,5 +249,5 @@ The screen where the player sets up a Stage from their own text. A Free Flight i
 _Avoid_: Custom practice, free flight drill, custom flight
 
 **Debrief**:
-The screen shown when a Run is cleared, with its result, the Credits paid and, for a Sector Stage, the Stars earned.
+The screen shown over the Galaxy Map when a Run is cleared, with its result, the Credits paid and, for a Sector Stage, the Stars earned.
 _Avoid_: Victory, level complete, mission debriefing
