@@ -46,9 +46,9 @@ _Avoid_: Bank, pool, corpus
 The real words any **Stage** may use, each checked once before it joins.
 _Avoid_: Dictionary, vocabulary, lexicon
 
-**Navigator**:
-What chooses the player's next flight from their **Stars** and **Logbook**, and says why: mostly a **Waypoint**, sometimes a **Detour**. It only suggests; the player can still fly anything open.
-_Avoid_: Orchestrator, coach, planner, AI
+**Co-pilot**:
+What chooses the player's next flight from their **Stars** and **Logbook**, and says why: mostly a **Waypoint**, sometimes a **Detour**. Its suggestion is the main button on the Debrief, Academy Home and the Galaxy Map; it speaks to the player only at big moments (a Detour offered, passed or run out, easing off, stopping for the day, a fix that held). It only suggests; the player can still fly anything open.
+_Avoid_: Navigator (its earlier name), orchestrator, coach, planner, AI
 
 ### Play
 
