@@ -1,0 +1,236 @@
+<title>Navigator Suggestion Walkthroughs</title>
+<meta charset="utf-8">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: the four ways as cards, a player with its chapters beside it, a side-by-side screen comparer, then the four calls as a pick sheet. */
+:root {
+  --bg: #f3f5f9; --panel: #ffffff; --ink: #121826; --muted: #5a6577; --line: #dce2ec;
+  --accent: #0e7490; --accent-soft: #e0f2f7; --hl: #a16207; --hl-soft: #fef3c7; --detour: #a21caf;
+  --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #070b14; --panel: #0f1522; --ink: #e5eaf2; --muted: #93a0b4; --line: #1f2939;
+  --accent: #22d3ee; --accent-soft: #0b2a35; --hl: #fde047; --hl-soft: #3a2f07; --detour: #e879f9; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #070b14; --panel: #0f1522; --ink: #e5eaf2; --muted: #93a0b4; --line: #1f2939;
+  --accent: #22d3ee; --accent-soft: #0b2a35; --hl: #fde047; --hl-soft: #3a2f07; --detour: #e879f9; color-scheme: dark }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 var(--sans) }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 28px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)) }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.01em; text-wrap: balance }
+h2 { font-size: 19px; margin: 0 0 6px; text-wrap: balance }
+.eyebrow { font: 600 12px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 0 0 8px }
+.lede { color: var(--muted); max-width: 80ch; margin: 0 0 18px }
+.ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin: 0 0 28px }
+.way { all: unset; cursor: pointer; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 13.5px; color: var(--muted); display: block }
+.way:hover, .way[aria-current="true"] { border-color: var(--accent) }
+.way:focus-visible { outline: 2px solid var(--accent) }
+.way b { color: var(--ink); display: block; font-size: 15px; margin-bottom: 3px }
+.way .k { font: 600 12px var(--mono); color: var(--accent); margin-right: 6px }
+.rec { font: 600 11px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--hl); border: 1px solid var(--hl); border-radius: 99px; padding: 3px 6px; margin-left: 6px; white-space: nowrap }
+.player { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 18px; align-items: start; margin-bottom: 44px }
+@media (max-width: 980px) { .player { grid-template-columns: minmax(0, 1fr) } }
+video { width: 100%; aspect-ratio: 16 / 10; background: #020617; border-radius: 12px; display: block; max-width: 100% }
+.now { margin-top: 12px; color: var(--muted); max-width: 80ch }
+.list { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px; display: grid; gap: 1px; position: sticky; top: calc(12px + env(safe-area-inset-top, 0px)) }
+.tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 6px }
+.tabs button { all: unset; cursor: pointer; text-align: center; font: 600 13px var(--mono); padding: 7px 0; border-radius: 8px; border: 1px solid var(--line) }
+.tabs button[aria-current="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent) }
+.tabs button:focus-visible, .list .ch:focus-visible, .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+.list .ch { all: unset; cursor: pointer; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 7px; font-size: 13.5px }
+.list .ch:hover { background: var(--accent-soft) }
+.list .ch[aria-current="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600 }
+.list .t { font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums }
+.list .s { color: var(--muted); font-weight: 400 }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px }
+.seg button { all: unset; cursor: pointer; font: 500 13px/1 var(--sans); padding: 8px 11px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel); color: var(--muted) }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600 }
+.seg button:disabled { opacity: .35; cursor: default }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 44px }
+@media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr) } }
+.shot { margin: 0; min-width: 0 }
+.shot a { display: block; border-radius: 10px; overflow: hidden; border: 1px solid var(--line) }
+.shot img { display: block; width: 100%; height: auto; max-width: 100% }
+.shot figcaption { font-size: 13px; color: var(--muted); margin-top: 6px }
+.shot figcaption b { color: var(--ink) }
+.calls { display: grid; gap: 14px }
+.call { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px }
+.call h2 { font-size: 17px }
+.call p { margin: 0 0 8px; color: var(--muted); max-width: 80ch }
+.call fieldset { border: 0; padding: 0; margin: 10px 0; display: grid; gap: 8px }
+.call label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: baseline; font-size: 14.5px; cursor: pointer }
+.ex { display: block; font: 13px/1.5 var(--mono); color: var(--muted); margin-top: 2px; overflow-wrap: anywhere }
+textarea { width: 100%; min-height: 52px; font: 14px/1.5 var(--sans); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; resize: vertical }
+.copy { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px }
+.btn { font: 600 14px var(--sans); color: var(--bg); background: var(--accent); border: 0; border-radius: 8px; padding: 9px 14px; cursor: pointer }
+.btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px }
+#copied { font-size: 13px; color: var(--muted) }
+#picks { margin-top: 10px; min-height: 120px; font: 13px/1.5 var(--mono) }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important } }
+</style>
+
+<div class="wrap">
+  <p class="eyebrow">Phase 3 · What the player sees of a suggestion · prototype</p>
+  <h1>How the Navigator suggests your next flight</h1>
+  <p class="lede">The Navigator picks what to fly next and says why. These are four ways the player could see that, in today's game screens, over a made-up beginner's days 7 to 10 in the Top row Sector (about 12 to 14 WPM). Each video walks one way through the same ten moments: staying on a Waypoint, a Detour offered, run, passed and run out, moving on, easing off, calling it a day, "E is holding up", and one Star short of the next Sector. The Galaxy Map is a stand-in; its redesign is a separate ticket.</p>
+
+  <div class="ways" id="ways"></div>
+
+  <div class="player">
+    <div>
+      <video id="video" controls preload="metadata" playsinline></video>
+      <p class="now" id="now"></p>
+    </div>
+    <nav class="list" aria-label="Videos and chapters">
+      <div class="tabs" id="tabs"></div>
+      <div id="chapters"></div>
+    </nav>
+  </div>
+
+  <section aria-labelledby="cmp-h">
+    <p class="eyebrow">Side by side</p>
+    <h2 id="cmp-h">The same moment, four ways</h2>
+    <div class="seg" id="moments" role="group" aria-label="Moment"></div>
+    <div class="seg" id="surfaces" role="group" aria-label="Screen"></div>
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <section aria-labelledby="calls-h">
+    <p class="eyebrow">Your calls</p>
+    <h2 id="calls-h" style="font-size:22px;margin-bottom:12px">Pick an answer for each question</h2>
+    <div class="calls" id="calls"></div>
+    <div class="copy"><button class="btn" id="copy">Copy my picks</button><span id="copied" aria-live="polite"></span></div>
+    <textarea id="picks" readonly aria-label="Your picks as text"></textarea>
+  </section>
+</div>
+
+<script>
+/*DATA*/
+const WAYS = {
+  A: 'The suggestion is the main button on every screen, with one line of why. No plan, no voice.',
+  B: 'The next two or three flights as a plan, each with its reason. Only step one is firm; the rest can change.',
+  C: 'The Navigator is one of the crew and talks to you after every Run, with the numbers as proof and two replies.',
+  D: 'A\'s button everywhere and a why line for routine steps; the Navigator\'s voice only for big moments.',
+};
+const CALLS = [
+  { id: 1, q: 'How does the game suggest your next flight?', why: 'I recommend D. Following it is one press on every screen and ignoring it is just pressing another button, while the big moments (a Detour, a rough patch, a fix that stuck) get said like a game, not a report. B\'s later steps are guesses: the Navigator decides one flight at a time, so its plan would keep changing.', options: [
+    ['D', 'D: the button, with the Navigator\'s voice for big moments', '[Next: T and Y →]  …and on a Detour offer: "Your E is slipping: 12 misses in 100…"', true],
+    ['A', 'A: just the button and a why line', '[Detour: E →]  Why: E missed 12 in 100, your other keys about 4.'],
+    ['B', 'B: a flight plan of the next few flights', '1. Detour: E   2. R and U   3. T and Y'],
+    ['C', 'C: the Navigator talks after every Run', '"Two Stars on R and U. Nice flying. T and Y next…"'],
+  ] },
+  { id: 2, q: 'What is it called on screen?', why: 'I recommend Navigator: it is already the Glossary\'s name, it fits a ship\'s crew, and it says what it does.', options: [
+    ['navigator', 'Navigator', 'NAVIGATOR · on comms', true],
+    ['none', 'No name: the suggestion just appears', 'Why: E missed 12 in 100'],
+    ['nav', 'A short call sign', 'NAV: Your E is slipping…'],
+  ] },
+  { id: 3, q: 'Where does it show?', why: 'I recommend all three, so the player meets the same suggestion wherever they are. How the map marks it is for the Galaxy Map ticket.', options: [
+    ['all', 'The Debrief, Academy Home and the Galaxy Map', 'Home: [▶ Continue: R and U]   Map: R and U marked NEXT', true],
+    ['debrief-home', 'The Debrief and Academy Home only', 'Map shows Stars, no suggestion'],
+    ['debrief', 'The Debrief only', 'Home keeps one fixed start button'],
+  ] },
+  { id: 4, q: 'When a key is the reason, are the numbers shown?', why: 'I recommend always, as two short bars: the player sees the reason is real, and it is the same data Analytics already shows.', options: [
+    ['always', 'Always, as two short bars', 'E ████ 12 in 100   Your keys █ 4 in 100', true],
+    ['ask', 'Only when the player asks', 'Why? (tap to see the numbers)'],
+    ['never', 'Never: words only', '"E is slipping."'],
+  ] },
+];
+
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  const SURF = { home: 'Academy Home', debrief: 'Debrief', map: 'Galaxy Map' };
+  let cur = VIDEOS[0].id;
+
+  $('ways').innerHTML = VIDEOS.map((v) => `<button class="way" data-v="${v.id}"><b><span class="k">${v.id}</span>${esc(v.name)}${v.id === 'D' ? '<span class="rec">recommended</span>' : ''}</b>${esc(WAYS[v.id])}</button>`).join('');
+  $('tabs').innerHTML = VIDEOS.map((v) => `<button data-v="${v.id}" aria-label="Video ${v.id}: ${esc(v.name)}">${v.id}</button>`).join('');
+
+  function load(id, play, t) {
+    const v = VIDEOS.find((x) => x.id === id) || VIDEOS[0];
+    cur = v.id;
+    const el = $('video');
+    if (!el.src.endsWith(`${v.id}.mp4`)) el.src = `${v.id}.mp4`;
+    if (t != null) { const go = () => { el.currentTime = t; }; el.readyState >= 1 ? go() : el.addEventListener('loadedmetadata', go, { once: true }); }
+    if (play) el.play().catch(() => {});
+    document.querySelectorAll('[data-v]').forEach((b) => b.setAttribute('aria-current', String(b.dataset.v === v.id)));
+    $('chapters').innerHTML = v.chapters.map((c, i) => `<button class="ch" data-i="${i}"><span>${esc(c.label.replace(/ · (home|debrief|map)$/, ''))}${c.surface ? ` <span class="s">· ${SURF[c.surface]}</span>` : ''}</span><span class="t">${mmss(c.t)}</span></button>`).join('');
+    $('now').textContent = `${v.id} · ${v.name} (${mmss(v.seconds)}). ${v.intro}`;
+    try { history.replaceState(null, '', `#${v.id}`); } catch {}
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.way, .tabs button');
+    if (b) { load(b.dataset.v, true, 0); if (b.classList.contains('way')) $('video').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  });
+  $('chapters').addEventListener('click', (e) => {
+    const b = e.target.closest('.ch');
+    if (!b) return;
+    const v = VIDEOS.find((x) => x.id === cur);
+    load(cur, true, v.chapters[+b.dataset.i].t);
+  });
+  $('video').addEventListener('timeupdate', () => {
+    const v = VIDEOS.find((x) => x.id === cur);
+    const t = $('video').currentTime;
+    let k = 0;
+    v.chapters.forEach((c, i) => { if (c.t <= t + 0.2) k = i; });
+    document.querySelectorAll('#chapters .ch').forEach((b, i) => b.setAttribute('aria-current', String(i === k)));
+  });
+
+  // Side by side.
+  let mo = MOMENTS[1].id, su = 'debrief';
+  function grid() {
+    const m = MOMENTS.find((x) => x.id === mo);
+    if (!m.surfaces.includes(su)) su = m.primary;
+    $('moments').innerHTML = MOMENTS.map((x, i) => `<button data-m="${x.id}" aria-pressed="${x.id === mo}">${i + 1}. ${esc(x.chapter)}</button>`).join('');
+    $('surfaces').innerHTML = Object.keys(SURF).map((s) => `<button data-s="${s}" aria-pressed="${s === su}" ${m.surfaces.includes(s) ? '' : 'disabled'}>${SURF[s]}</button>`).join('');
+    $('grid').innerHTML = VIDEOS.map((v) => {
+      const src = `shots/${v.id}-${m.id}-${su}.jpg`;
+      return `<figure class="shot"><a href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="Variant ${v.id}, ${esc(m.chapter)}, on ${SURF[su]}" loading="lazy" width="1280" height="800"></a><figcaption><b>${v.id} · ${esc(v.name)}</b> · ${esc(m.day)}</figcaption></figure>`;
+    }).join('');
+  }
+  $('moments').addEventListener('click', (e) => { const b = e.target.closest('[data-m]'); if (b) { mo = b.dataset.m; grid(); } });
+  $('surfaces').addEventListener('click', (e) => { const b = e.target.closest('[data-s]'); if (b && !b.disabled) { su = b.dataset.s; grid(); } });
+  grid();
+
+  // The calls.
+  const KEY = 'navigator-calls-v1';
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch {}
+  $('calls').innerHTML = CALLS.map((c) => `<div class="call"><h2>${c.id}. ${esc(c.q)}</h2><p>${esc(c.why)}</p>
+    <fieldset><legend class="eyebrow">Options</legend>${c.options.map(([v, label, ex, rec]) => `<label><input type="radio" name="call-${c.id}" value="${v}" ${saved[c.id] === v ? 'checked' : ''}>
+      <span>${esc(label)}${rec ? '<span class="rec">recommended</span>' : ''}<span class="ex">${esc(ex)}</span></span></label>`).join('')}</fieldset>
+    <textarea id="note-${c.id}" placeholder="Notes (optional)" aria-label="Notes on question ${c.id}">${esc(saved[`${c.id}-note`] || '')}</textarea></div>`).join('');
+  function picksText() {
+    const out = ['Navigator suggestion picks (#193):'];
+    for (const c of CALLS) {
+      const sel = document.querySelector(`input[name="call-${c.id}"]:checked`);
+      const opt = sel ? c.options.find((o) => o[0] === sel.value) : null;
+      const note = $(`note-${c.id}`).value.trim();
+      out.push(`${c.id}. ${c.q} → ${opt ? opt[1] : '(no pick)'}${note ? ` (note: ${note})` : ''}`);
+    }
+    return out.join('\n');
+  }
+  function sync() {
+    const s = {};
+    for (const c of CALLS) {
+      const sel = document.querySelector(`input[name="call-${c.id}"]:checked`);
+      if (sel) s[c.id] = sel.value;
+      s[`${c.id}-note`] = $(`note-${c.id}`).value;
+    }
+    try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {}
+    $('picks').value = picksText();
+  }
+  $('calls').addEventListener('input', sync);
+  $('copy').addEventListener('click', () => {
+    navigator.clipboard.writeText(picksText()).then(() => { $('copied').textContent = 'Copied. Paste it into the chat.'; },
+      () => { $('picks').select(); $('copied').textContent = 'Select the text below and copy it.'; });
+  });
+  sync();
+  load((location.hash || '').slice(1) || 'D', false);
+})();
+</script>
