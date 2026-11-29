@@ -1,24 +1,24 @@
 // PROTOTYPE (#199): writes out/index.html from page.template.html, the five
 // recordings (marks.json, stats.json, the MP4s) and the frame stats they took.
 //   node page.mjs      (after ./one.sh for every video)
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { VIDEOS } from './script.mjs';
 
 const BLURB = {
-  map: 'The opening flight into the Home row system, the Co-pilot and the Waypoint card, arrows, Esc out to the galaxy and back in, the slim strip and the black hole.',
-  run: 'Enter on the Co-pilot chip, the flight into the Waypoint as the Action Deck forms, a beginner typing a Run, the Debrief sliding over the map, and the next Run straight from it.',
+  map: 'The opening from outside the galaxy onto the rim, the route winding inwards to Open space, the black hole at the centre (Free Flight), arrows from the outside in, and Esc and scroll between the two zooms.',
+  run: 'Enter on the Co-pilot chip, a beginner typing a Run, the Debrief, the next Run, and a Run whose stars speed up with the Multiplier, break into warp streaks in Overdrive and wear a Backdrop.',
   detours: 'The moon and its Run marks, the big-moment bubble with two bars and two chips, a Detour Run Debrief, and the passed Detour with its bonus Credits.',
-  gates: 'One Star short of a gate, the flight across the galaxy when a Sector opens, and the speed Sector chain of 2 Stars.',
-  places: 'The Hangar, Analytics and Free Flight, each with its own way in and out, and what happens to keys pressed during a transition.',
+  gates: 'One Star short of a gate, the jump drive (charge, hyperspace zoom, white flash, reveal), and the speed Sector chain of 2 Stars.',
+  places: 'The Hangar, Analytics and Free Flight from the black hole at the galaxy centre, each with its own way in and out, and what happens to keys pressed during a transition.',
 };
 
 // Chapters: a label and the start of the voice line it begins at.
 const CHAPTERS = {
-  map: [['Intro', 'This is the Galaxy Map'], ['The Co-pilot and the card', 'That took about'], ['Arrow keys', 'The arrow keys'], ['Esc out to the galaxy', 'Escape pulls'], ['Scroll and Space in', 'Scrolling the mouse'], ['A week in: the strip', 'Now a player a week'], ['The black hole', 'And in the corner']],
-  run: [['Intro', 'A Run, from'], ['Enter: the flight in', 'Enter presses'], ['A beginner types', 'The beginner types'], ['Run to Debrief', 'Nearly done'], ['The Debrief', 'This is the Debrief'], ['Next Run from the chip', 'The Co-pilot is at the side'], ['Pause and leave', 'Escape pauses']],
+  map: [['Intro', 'This is the Galaxy Map'], ['The Co-pilot and the card', 'That took about'], ['Arrow keys', 'The arrow keys move between Waypoints'], ['Esc out to the galaxy', 'Escape pulls'], ['The route winds inwards', 'The route winds inwards'], ['The black hole at the centre', 'And at the very centre'], ['Arrows walk the route', 'The arrow keys move between systems'], ['Scroll and Space in', 'Scrolling the mouse'], ['A week in: the strip', 'Now a player a week'], ['No corner hole', 'The corner at the bottom right']],
+  run: [['Intro', 'A Run, from'], ['Enter: the flight in', 'Enter presses'], ['A beginner types', 'The beginner types'], ['Run to Debrief', 'Nearly done'], ['The Debrief', 'This is the Debrief'], ['Next Run from the chip', 'The Co-pilot is at the side'], ['Stars speed up, Overdrive', 'The Run\'s space speeds up'], ['Backdrops', 'The Hangar sells Backdrops'], ['Pause and leave', 'Escape pauses']],
   detours: [['Intro', 'A Detour is extra'], ['The moon', 'A live Detour'], ['The big moment', 'This is a big moment'], ['A Detour Run Debrief', 'Now the Debrief of a Detour'], ['A passed Detour', 'Now the fourth Run'], ['The moon leaves, "fixed"', 'When I close']],
-  gates: [['Intro', 'A new Sector opens'], ['One Star short', 'The Jump drive says'], ['A Sector opens', 'Now the moment'], ['The speed Sector', 'The last Sector']],
-  places: [['Intro', 'Every other place'], ['Hangar', 'First the Hangar'], ['Analytics', 'Analytics rises'], ['Free Flight', 'Free Flight is the black'], ['Keys during a transition', 'Last thing']],
+  gates: [['Intro', 'A new Sector opens'], ['One Star short', 'The Jump drive says'], ['The jump drive', 'Now the gate is reached'], ['The speed Sector', 'The last Sector']],
+  places: [['Intro', 'Every other place'], ['Hangar', 'First the Hangar'], ['Analytics', 'Analytics rises'], ['Free Flight from the centre', 'Free Flight is the black'], ['Keys during a transition', 'Last thing']],
 };
 const here = (f) => new URL(f, import.meta.url);
 const videos = [];
@@ -71,7 +71,8 @@ const ROWS = [
   ['Analytics out', is('analytics-out')],
   ['Free Flight in (the fall)', is('free-flight-in')],
   ['Free Flight out', is('free-flight-out')],
-  ['A Sector opens (the flight across)', is('sector-flight')],
+  ['The jump drive (a Sector opens)', is('sector-flight')],
+  ['Run: stars speeding up, Overdrive (both canvases)', is('run-x2', 'run-overdrive')],
 ];
 const FRAMES = [];
 for (const [label, pick] of ROWS) {
@@ -90,8 +91,15 @@ for (const [label, pick] of ROWS) {
     worst: Math.max(...rs.map((r) => r.worstMs)),
   });
 }
+// The second iteration's big moments, measured on their own with no recorder running (measured.mjs).
+if (existsSync(here('./out/measured.json'))) {
+  const m = JSON.parse(readFileSync(here('./out/measured.json'), 'utf8'));
+  for (const [label, sizes] of Object.entries(m))
+    for (const [tag, r] of Object.entries(sizes))
+      FRAMES.push({ label: `${label} · ${tag}`, frames: r.frames, avg: r.avg.toFixed(1), p95: r.p95, worst: r.worst });
+}
 const FRAMES_NOTE =
-  'Average is weighted by frames. p95 and worst are the highest over every time the move played in the recordings. The recorder was running, so these are a little pessimistic. The few frames over 20 ms are single frames (the opening 32.8 is its second frame in one recording).';
+  'Average is weighted by frames. p95 and worst are the highest over every time the move played in the recordings. The first rows were taken while recording, so they are a little pessimistic; the rows with a window size were measured on their own, without the recorder. The few frames over 20 ms are single frames: the second frame of the opening, one frame of Analytics, and the first frame of the Free Flight screen after the fall (37 ms once at 1280×800).';
 
 const tpl = readFileSync(here('./page.template.html'), 'utf8');
 writeFileSync(

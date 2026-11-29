@@ -2,7 +2,8 @@
 // Each video is a function over the recorder's tools (record.mjs). The voice
 // says what is about to happen, then it happens; a transition plays with
 // nobody talking over it.
-const HOLE = [1176, 686, 96, 100];
+// The black hole at the galaxy's centre, at galaxy zoom (1280x800), label included.
+const HOLE = [340, 190, 250, 210];
 const eyebrow = 'Galaxy Map journey · prototype #199';
 const card = (name, p) => `<div class="eyebrow">${eyebrow}</div><h1>${name}</h1><p>${p}</p>`;
 
@@ -19,7 +20,7 @@ export const VIDEOS = [
     card: card('1 · The map', 'How the game opens, and how you move around it.'),
     async run(c) {
       await c.say(
-        'This is the Galaxy Map, the front door of the game. There is no home screen and no welcome screen. Watch a brand-new player open the game.',
+        'This is the Galaxy Map, the front door of the game. There is no home screen and no welcome screen. Watch a brand-new player open the game. The camera comes in from outside the galaxy.',
         { tail: 100 },
       );
       await c.tag('first open ever');
@@ -28,7 +29,7 @@ export const VIDEOS = [
       await c.harvest('opening');
       await c.wait(700);
       await c.say(
-        'That took about two seconds. The ship flew to the first thing to do, and the Co-pilot is already here: I am your Co-pilot, let us find the home keys. It has one chip, Fly F and J.',
+        'That took about two seconds. The ship came in from outside the galaxy and landed on the rim, at the first system. The Co-pilot is already here: we start out here on the rim, let us find the home keys. It has one chip, Fly F and J.',
         { spot: '.gx-bubble' },
       );
       await c.say(
@@ -55,16 +56,40 @@ export const VIDEOS = [
       await c.wait(500);
       await c.say(
         'Nine Sectors are star systems along one route, and every one is on the map from day one.',
-        { spot: [[190, 320, 170, 90], [30, 60, 1160, 640]] },
+        { spot: [[30, 60, 1220, 640]] },
+      );
+      await c.say(
+        'The route winds inwards. Sector 1, Home row, is out on the rim, where we landed. Each Sector after it is a little nearer the middle, and Open space, the last, is the innermost.',
+        { spot: [[730, 590, 200, 100], [880, 480, 140, 80], [150, 295, 120, 60]] },
       );
       await c.say(
         'The ones ahead are dim, but named, with what opens them. Top row: zero of sixteen Stars.',
-        { spot: [[280, 222, 130, 48], [488, 136, 110, 44], [716, 132, 130, 44]] },
+        { spot: [[900, 500, 100, 60]] },
       );
       await c.say(
-        'Scrolling the mouse wheel flies back in. Scroll out, and Space brings us in again.',
+        'And at the very centre, a black hole. That is Free Flight, your own text. It is always open, and it shows only at this zoom. In a star system there is no black hole.',
+        { spot: [HOLE], cap: 'top' },
+      );
+      await c.say(
+        'The arrow keys move between systems, from the outside in. Watch them walk the route, one step at a time, until the black hole is selected.',
         { tail: 100, during: async () => {
-          await c.wait(900);
+          await c.wait(500);
+          await c.keysHud(true);
+          for (let i = 0; i < 9; i++) {
+            await c.key('ArrowRight');
+            await c.settle(200);
+            await c.wait(120);
+          }
+          await c.wait(700);
+          await c.key('ArrowLeft');
+          await c.settle(200);
+          await c.wait(500);
+        } },
+      );
+      await c.say(
+        'Scrolling the mouse wheel flies in to the selected system. Scroll out, and Space brings us in again.',
+        { tail: 100, during: async () => {
+          await c.wait(500);
           await c.page.mouse.move(640, 400, { steps: 20 });
           await c.page.mouse.wheel(0, -240);
           await c.settle();
@@ -98,11 +123,11 @@ export const VIDEOS = [
         { spot: [{ sel: '.gx-cargo' }, { sel: '.gx-hud-btn', text: 'Analytics' }, { sel: '.gx-hud-btn', text: 'Hangar' }, '.gx-icon-only'] },
       );
       await c.say(
-        'And in the corner, the black hole. That is Free Flight, your own text. It swirls at every zoom level.',
-        { spot: [HOLE], cap: 'top' },
+        'The corner at the bottom right, where the black hole used to be, is empty now. Free Flight moved to the centre of the galaxy.',
+        { spot: [[1160, 670, 110, 120]], cap: 'top' },
       );
       await c.card(
-        `<div class="eyebrow">${eyebrow}</div><h1>In short</h1><ul><li>One map, no home screen. The game opens by flying in.</li><li>Arrow keys step between Waypoints, Esc pulls out, scroll or Space flies in.</li><li>A slim strip and one black hole hold everything else.</li></ul>`,
+        `<div class="eyebrow">${eyebrow}</div><h1>In short</h1><ul><li>One map, no home screen. The game opens by flying in.</li><li>Arrow keys step between Waypoints, Esc pulls out, scroll or Space flies in.</li><li>The route winds inwards, from the rim to the middle, and the black hole at the centre is Free Flight.</li></ul>`,
         400,
       );
       await c.say('One map. The game opens by flying in, and everything else is reached from here.', { tail: 400 });
@@ -176,6 +201,64 @@ export const VIDEOS = [
       await c.harvest('Debrief to Run');
       await c.keysHud(false);
       await c.wait(900);
+      c.chapter('Speed you can see');
+      // The second Run: a fast, clean typist for this part (real keys), so the Multiplier climbs.
+      const g2 = await c.page.evaluate(() => window.__galaxy.game());
+      let ti = g2.typed;
+      const typeFast = async (n, gap = 105) => {
+        for (let k = 0; k < n; k++, ti++) {
+          const ch = g2.text[ti];
+          await c.page.keyboard.press(ch === ' ' ? 'Space' : ch);
+          await c.wait(gap);
+        }
+      };
+      await c.tag('a fast, clean typist · real keys');
+      await c.say(
+        'The Run\'s space speeds up with you. For this part a fast, clean typist takes over, with real keys, so the Multiplier can climb.',
+        { tail: 100 },
+      );
+      await c.say(
+        'Watch the stars. At multiplier one they drift. At two, they flow quicker.',
+        { tail: 0, during: async () => {
+          await typeFast(15, 300);
+        } },
+      );
+      await c.sampleFrames('run-x2');
+      await c.say(
+        'At three the stars begin to streak. And at Overdrive they break into full warp streaks, and you can see them through the Action Deck.',
+        { tail: 0, during: async () => {
+          await typeFast(34, 250);
+        } },
+      );
+      await c.say(
+        'Still in Overdrive. The streaks fly past at the edges and behind the deck.',
+        { tail: 0, during: async () => {
+          await typeFast(12, 280);
+          await c.sampleFrames('run-overdrive');
+        } },
+      );
+      await c.say(
+        'One wrong key ends Overdrive, and the stars ease back down.',
+        { tail: 100, during: async () => {
+          await c.page.keyboard.press('Backquote');
+          await c.wait(2600);
+        } },
+      );
+      await c.tag('Backdrop · set by the debug switch');
+      await c.say(
+        'The Hangar sells Backdrops, and the Run\'s space wears the one you equip. To show all of them, I switch it with a debug switch. First, Nebula.',
+        { during: async () => {
+          await c.page.evaluate(() => window.__galaxy.backdrop('NEBULA'));
+          await c.wait(500);
+        } },
+      );
+      await c.say('Aurora, with its ribbons across the top.', { tail: 400, during: async () => {
+        await c.page.evaluate(() => window.__galaxy.backdrop('AURORA'));
+      } });
+      await c.say('And Deep Void, dim, with a violet glow below.', { tail: 400, during: async () => {
+        await c.page.evaluate(() => window.__galaxy.backdrop('DEEP_VOID'));
+      } });
+      await c.page.evaluate(() => window.__galaxy.backdrop(null));
       c.chapter('Pause and leave');
       await c.say(
         'Escape pauses. The view dims and the Pause Menu opens: Resume, Restart, or Back to the map, which leaves this Run.',
@@ -195,7 +278,7 @@ export const VIDEOS = [
       await c.hideCursor();
       await c.wait(900);
       await c.card(
-        `<div class="eyebrow">${eyebrow}</div><h1>In short</h1><ul><li>Enter on the chip flies into the Waypoint, and the Action Deck forms as the ship lands.</li><li>The Run fades back to the map and the Debrief slides over it.</li><li>The chip starts the next Run from the Debrief. Esc pauses. Back to the map leaves.</li></ul>`,
+        `<div class="eyebrow">${eyebrow}</div><h1>In short</h1><ul><li>Enter on the chip flies into the Waypoint, and the Action Deck forms as the ship lands.</li><li>The Run fades back to the map and the Debrief slides over it.</li><li>The chip starts the next Run from the Debrief. In a Run the stars speed up with the Multiplier and warp in Overdrive.</li><li>Esc pauses. Back to the map leaves.</li></ul>`,
         400,
       );
       await c.say('From the map into a Run, from the Run into the Debrief, and on to the next Run. The camera never cuts.', { tail: 400 });
@@ -298,7 +381,7 @@ export const VIDEOS = [
     id: 'gates',
     name: 'Gates and new Sectors',
     start: 'one-star-short',
-    card: card('4 · Gates and new Sectors', 'One Star short of a gate, the flight across the galaxy, and the speed Sector chain.'),
+    card: card('4 · Gates and new Sectors', 'One Star short of a gate, the jump drive, and the speed Sector chain.'),
     async run(c) {
       await c.say(
         'A new Sector opens when the Jump drive is full. Here is a player one Star short, then the moment the gate opens.',
@@ -323,19 +406,33 @@ export const VIDEOS = [
       await c.wait(500);
       await c.say(
         'Top row is still locked. It is dim, and it says what it needs: the Stars still to come.',
-        { spot: [[270, 226, 150, 70]], cap: 'bottom' },
+        { spot: [[890, 520, 150, 50]], cap: 'bottom' },
       );
       await c.keysHud(false);
       c.chapter('A Sector opens');
       await c.say(
-        'Now the moment the gate is reached. The last Star lands, the Jump drive charges, and the ship flies across the galaxy. Nothing skips it. Watch.',
+        'Now the gate is reached, and the jump drive fires. It charges, blazes through a super zoom into hyperspace, flashes white, and pulls back to show the new system. Nothing skips it. I press four keys in the middle. Watch.',
         { tail: 100 },
       );
       await c.reveal('sector-opens');
       await c.tag('a Sector opens');
+      const d0 = (await c.state()).droppedKeys;
+      await c.page.waitForFunction(() => window.__galaxy.state().transitions.includes('sector-flight'));
+      await c.wait(900);
+      await c.keysHud(true, true);
+      for (const k of ['Enter', 'Escape', 'ArrowRight', 'Space']) {
+        await c.key(k);
+        await c.wait(160);
+      }
       await c.settle(500);
       await c.harvest('sector opens');
+      await c.keysHud(false);
+      c.note(`jump drive: dropped ${(await c.state()).droppedKeys - d0} keys of the four mashed`);
       await c.wait(800);
+      await c.say(
+        'That was the jump drive: the charge, the hyperspace zoom, the flash, and the reveal. I pressed four keys in the middle, and the game dropped all four.',
+        { tail: 200 },
+      );
       await c.say(
         'We arrived in Top row, which lit up as the ship came in. The Co-pilot speaks again, and its chip points at the first Waypoint.',
         { spot: ['.gx-bubble', '.gx-card'], cap: 'top' },
@@ -350,7 +447,7 @@ export const VIDEOS = [
       await c.tag('the speed Sector');
       await c.say(
         'In the other Sectors one Star opens the next Waypoint. Here it takes two. Each small two-star mark on the route says it.',
-        { spot: [[470, 175, 60, 40], [560, 305, 60, 50]], cap: 'bottom' },
+        { spot: [[648, 164, 50, 34], [744, 398, 50, 34]], cap: 'bottom' },
       );
       await c.say(
         'The Co-pilot spells it out: Cruise 35 needs two Stars to open Cruise 40, and thirty-five words a minute at ninety-five percent does it.',
@@ -366,10 +463,10 @@ export const VIDEOS = [
       );
       await c.keysHud(false);
       await c.card(
-        `<div class="eyebrow">${eyebrow}</div><h1>In short</h1><ul><li>The Jump drive gauge shows how far a gate is. Stars only fill it.</li><li>When a Sector opens, the ship flies across the galaxy, and nothing skips it.</li><li>The speed Sector chains on two Stars a Waypoint.</li></ul>`,
+        `<div class="eyebrow">${eyebrow}</div><h1>In short</h1><ul><li>The Jump drive gauge shows how far a gate is. Stars only fill it.</li><li>When a Sector opens, the jump drive charges, blazes through hyperspace and flashes out at the new system. Nothing skips it.</li><li>The speed Sector chains on two Stars a Waypoint.</li></ul>`,
         400,
       );
-      await c.say('The gauge tells you how far the gate is, and the flight tells you it opened.', { tail: 400 });
+      await c.say('The gauge tells you how far the gate is, and the jump drive tells you it opened.', { tail: 400 });
     },
   },
 
@@ -431,20 +528,34 @@ export const VIDEOS = [
       c.chapter('Free Flight');
       await c.tag('Free Flight');
       await c.say(
-        'Free Flight is the black hole in the corner. Clicking it drops the camera into it. Watch the fall.',
+        'Free Flight is the black hole at the centre of the galaxy. It shows only at galaxy zoom, so from a star system I press Escape first.',
+        { tail: 100 },
+      );
+      await c.key('Escape');
+      await c.settle();
+      await c.wait(500);
+      const hole = (await c.state()).holeScreen;
+      await c.say(
+        'Clicking the black hole drops the camera into it. Watch the fall.',
         { spot: [HOLE], cap: 'top', tail: 100 },
       );
-      await c.click(1222, 741);
+      await c.click(hole.x, hole.y);
       await c.settle();
       await c.harvest('free flight in');
       await c.hideCursor();
       await c.wait(400);
-      await c.say('Escape, or its Back button, flies us back out of the black hole. Watch.', { tail: 100 });
+      await c.say('Escape, or its Back button, climbs us back out of the black hole. Watch.', { tail: 100 });
       await c.key('Escape');
       await c.settle();
       await c.harvest('free flight out');
-      await c.wait(300);
-      await c.click(1222, 741);
+      await c.wait(500);
+      await c.say(
+        'The black hole is still selected, so the keyboard works too: Space falls in again.',
+        { tail: 100 },
+      );
+      await c.keysHud(true);
+      await c.key('Space');
+      await c.keysHud(false);
       await c.settle();
       await c.hideCursor();
       await c.wait(300);
@@ -483,6 +594,7 @@ export const VIDEOS = [
       await c.settle();
       await c.harvest('free flight debrief closes');
       await c.wait(500);
+      { const zs = await c.state(); c.note(`after the Free Flight Debrief closes: zoom=${zs.zoom} hole=${zs.hole} place=${await c.page.evaluate(() => window.__galaxy.place())}`); }
       c.chapter('Keys during a transition');
       await c.tag('keys during a flight');
       await c.say(

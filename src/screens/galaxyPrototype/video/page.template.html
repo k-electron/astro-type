@@ -68,7 +68,14 @@ code { font: 13px var(--mono); color: var(--cyan) }
   <p class="eyebrow">Phase 3 · The screens between Runs · prototype #199</p>
   <h1>Does the star map journey look and feel right when it moves?</h1>
   <p class="lede">These five short videos play the throwaway prototype with real keys and mouse, with a made-up beginner typing at about 13 words a minute. They answer one question from <a href="https://github.com/k-electron/astro-type/issues/194" style="color:var(--cyan)">The screens between Runs</a>: does flying across a star map, with the Co-pilot at the side, feel like a game and not a web page? Look at the motion, not the numbers.</p>
-  <a class="play" id="play" href="https://claude.ai/artifact/3H1k7SfB2v7saGV62yGHtW" target="_blank" rel="noopener">▶ Play the prototype yourself</a>
+  <p class="lede" style="font-size:15px"><b>Second iteration.</b> This round answers the owner's four points from the first look. Videos 1, 2, 4 and 5 are re-recorded; video 3 (Detours) is unchanged.</p>
+  <ul class="standins" style="margin-bottom:22px">
+    <li><b>1 · Inwards.</b> The route now starts on the galaxy's outer swirl and winds in, and inside a system the first Waypoint is on the outermost orbit.</li>
+    <li><b>2 · The black hole at the centre.</b> Free Flight is the galaxy's black hole, always open, shown at galaxy zoom only; no corner hole.</li>
+    <li><b>3 · The speed-up is back.</b> A Run's stars speed up with the Multiplier, warp in Overdrive, and wear the equipped Backdrop.</li>
+    <li><b>4 · A bigger jump drive.</b> Charge, a super zoom into hyperspace, a white flash, and a zoom out onto the new system.</li>
+  </ul>
+  <a class="play" id="play" href="https://astro-type-galaxy-prototype.k-electron.workers.dev" target="_blank" rel="noopener">▶ Play the prototype yourself</a>
   <p class="play-note">It opens straight into the prototype. The pill at the bottom switches between made-up Profiles (Shift + ← / →). Enter takes the Co-pilot's chip, the arrow keys move, Esc zooms out, Space or scroll zooms in.</p>
 
   <div class="tabs" id="tabs" role="tablist"></div>
@@ -82,8 +89,8 @@ code { font: 13px var(--mono); color: var(--cyan) }
 
   <section aria-labelledby="ft">
     <p class="eyebrow">Cost</p>
-    <h2 id="ft">Frame times, measured while recording</h2>
-    <p class="lede" style="font-size:15px">Each row is the time between two frames, in milliseconds, on a real GPU (headed Chromium, ANGLE Metal, 1280×800) while the videos were recorded. A smooth 60 fps frame is 16.7 ms.</p>
+    <h2 id="ft">Frame times</h2>
+    <p class="lede" style="font-size:15px">Each row is the time between two frames, in milliseconds, on a real GPU (headed Chromium, ANGLE Metal, 1280×800) while the videos were recorded, then the new moments measured on their own at 1280×800 and 1920×1080. A smooth 60 fps frame is 16.7 ms.</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Moment</th><th>Frames</th><th>Avg ms</th><th>p95 ms</th><th>Worst ms</th></tr></thead>
       <tbody id="ftbody"></tbody>
