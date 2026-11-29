@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Galaxy Map journey walkthroughs</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Dark space page: every colour is set here, so a light viewer theme changes nothing. */
+:root {
+  color-scheme: dark;
+  --bg: #050914; --panel: #0b1322; --panel2: #101a2e; --ink: #e8eefc; --muted: #9aa8c4; --line: #1e2c47;
+  --cyan: #22d3ee; --violet: #a78bfa; --gold: #facc15; --glow: rgba(34, 211, 238, .22);
+  --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box }
+html { background: var(--bg) }
+body { margin: 0; color: var(--ink); font: 15px/1.6 var(--sans);
+  background: radial-gradient(900px 500px at 12% -5%, rgba(34,211,238,.13), transparent 60%), radial-gradient(900px 600px at 95% 8%, rgba(139,92,246,.16), transparent 60%), var(--bg); background-color: var(--bg) }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 34px 16px 80px }
+.eyebrow { font: 600 12px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--cyan); margin: 0 0 10px }
+h1 { font-size: 34px; line-height: 1.15; margin: 0 0 12px; letter-spacing: -.01em; color: #f8fbff; text-shadow: 0 0 30px var(--glow); text-wrap: balance }
+h2 { font-size: 20px; margin: 0 0 8px; color: #f3f7ff; text-wrap: balance }
+.lede { color: #c4d0e8; max-width: 72ch; margin: 0 0 18px; font-size: 16.5px }
+.play { display: inline-flex; align-items: center; gap: 10px; background: var(--cyan); color: #03121a; font: 700 15px var(--sans); padding: 11px 18px; border-radius: 10px; text-decoration: none; box-shadow: 0 0 26px var(--glow) }
+.play:hover { filter: brightness(1.1) }
+.play:focus-visible, a:focus-visible, button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px }
+.play-note { color: var(--muted); font-size: 13.5px; margin: 10px 0 0; max-width: 72ch }
+.tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 30px 0 14px }
+.tab { all: unset; box-sizing: border-box; cursor: pointer; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px; color: var(--muted); font-size: 13.5px; line-height: 1.45 }
+.tab:hover { border-color: #2d4a73 }
+.tab[aria-current="true"] { border-color: var(--cyan); box-shadow: 0 0 0 1px var(--cyan), 0 0 22px var(--glow); color: #c9d6ee }
+.tab b { color: #f3f7ff; display: block; font-size: 15px; margin-bottom: 3px }
+.tab .k { font: 600 12px var(--mono); color: var(--cyan); margin-right: 6px }
+.tab .len { font: 12px var(--mono); color: var(--gold); display: block; margin-top: 4px }
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start }
+@media (max-width: 960px) { .stage { grid-template-columns: minmax(0, 1fr) } }
+video { width: 100%; aspect-ratio: 16 / 10; background: #020617; border-radius: 12px; display: block; border: 1px solid var(--line) }
+.now { margin: 12px 0 0; color: #b6c3dd; max-width: 78ch }
+.chapters { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px; display: grid; gap: 2px; align-content: start }
+.chapters .head { font: 600 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); padding: 8px 8px 6px }
+.ch { all: unset; box-sizing: border-box; cursor: pointer; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 7px 9px; border-radius: 8px; font-size: 14px; color: #c9d6ee }
+.ch:hover { background: var(--panel2) }
+.ch[aria-current="true"] { background: #0c2733; color: var(--cyan); font-weight: 600 }
+.ch .t { font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums }
+section { margin-top: 56px }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--panel) }
+table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 14px }
+th, td { text-align: right; padding: 8px 12px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums }
+th:first-child, td:first-child { text-align: left }
+thead th { font: 600 11.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); background: var(--panel2) }
+tbody tr:last-child td { border-bottom: 0 }
+td.bad { color: #fbbf24; font-weight: 600 }
+td.dim { color: var(--muted) }
+.fine { color: var(--muted); font-size: 13px; max-width: 84ch; margin: 10px 0 0 }
+.standins { display: grid; gap: 10px; padding: 0; margin: 0; list-style: none; max-width: 86ch }
+.standins li { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--violet); border-radius: 10px; padding: 10px 14px; color: #c9d6ee }
+.standins b { color: #f3f7ff }
+code { font: 13px var(--mono); color: var(--cyan) }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="eyebrow">Phase 3 · The screens between Runs · prototype #199</p>
+  <h1>Does the star map journey look and feel right when it moves?</h1>
+  <p class="lede">These five short videos play the throwaway prototype with real keys and mouse, with a made-up beginner typing at about 13 words a minute. They answer one question from <a href="https://github.com/k-electron/astro-type/issues/194" style="color:var(--cyan)">The screens between Runs</a>: does flying across a star map, with the Co-pilot at the side, feel like a game and not a web page? Look at the motion, not the numbers.</p>
+  <a class="play" id="play" href="https://claude.ai/artifact/3H1k7SfB2v7saGV62yGHtW" target="_blank" rel="noopener">▶ Play the prototype yourself</a>
+  <p class="play-note">It opens straight into the prototype. The pill at the bottom switches between made-up Profiles (Shift + ← / →). Enter takes the Co-pilot's chip, the arrow keys move, Esc zooms out, Space or scroll zooms in.</p>
+
+  <div class="tabs" id="tabs" role="tablist"></div>
+  <div class="stage">
+    <div>
+      <video id="video" controls preload="metadata" playsinline></video>
+      <p class="now" id="now"></p>
+    </div>
+    <nav class="chapters" aria-label="Chapters"><div class="head">Chapters</div><div id="chapters"></div></nav>
+  </div>
+
+  <section aria-labelledby="ft">
+    <p class="eyebrow">Cost</p>
+    <h2 id="ft">Frame times, measured while recording</h2>
+    <p class="lede" style="font-size:15px">Each row is the time between two frames, in milliseconds, on a real GPU (headed Chromium, ANGLE Metal, 1280×800) while the videos were recorded. A smooth 60 fps frame is 16.7 ms.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Moment</th><th>Frames</th><th>Avg ms</th><th>p95 ms</th><th>Worst ms</th></tr></thead>
+      <tbody id="ftbody"></tbody>
+    </table></div>
+    <p class="fine" id="ftnote"></p>
+  </section>
+
+  <section aria-labelledby="si">
+    <p class="eyebrow">Stand-ins</p>
+    <h2 id="si">What is not the real thing</h2>
+    <ul class="standins">
+      <li><b>The Co-pilot.</b> Its look and its voice wait for a later lore map. What you see is a stand-in character with speech bubbles and chips.</li>
+      <li><b>Analytics and the Hangar.</b> Their insides are today's screens. Only the way in and out is new.</li>
+      <li><b>The Detour numbers.</b> The bars, the Run marks and the 81 to 96 percent are made up to show the screens.</li>
+      <li><b>Run sound.</b> The Run itself is silent here. Only the transitions have sounds, and the videos have none of them.</li>
+      <li><b>The beginner.</b> A made-up typist, not a real player. Its keys are real key presses, and the Run's numbers are the game's own.</li>
+    </ul>
+  </section>
+</div>
+
+<script>
+/*DATA*/
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  let cur = VIDEOS[0].id;
+  $('tabs').innerHTML = VIDEOS.map((v, i) => `<button class="tab" data-v="${v.id}" role="tab"><b><span class="k">${i + 1}</span>${esc(v.name)}</b>${esc(v.blurb)}<span class="len">${mmss(v.seconds)} · ${v.mb} MB</span></button>`).join('');
+  function load(id, play, t) {
+    const v = VIDEOS.find((x) => x.id === id) || VIDEOS[0];
+    cur = v.id;
+    const el = $('video');
+    if (!el.src.endsWith(`${v.id}.mp4`)) el.src = `${v.id}.mp4`;
+    if (t != null) { const go = () => { el.currentTime = t; }; el.readyState >= 1 ? go() : el.addEventListener('loadedmetadata', go, { once: true }); }
+    if (play) el.play().catch(() => {});
+    document.querySelectorAll('.tab').forEach((b) => b.setAttribute('aria-current', String(b.dataset.v === v.id)));
+    $('chapters').innerHTML = v.chapters.map((c, i) => `<button class="ch" data-i="${i}"><span>${esc(c.label)}</span><span class="t">${mmss(c.t)}</span></button>`).join('');
+    $('now').textContent = v.blurb;
+    try { history.replaceState(null, '', `#${v.id}`); } catch {}
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.tab');
+    if (b) load(b.dataset.v, true, 0);
+  });
+  $('chapters').addEventListener('click', (e) => {
+    const b = e.target.closest('.ch');
+    if (!b) return;
+    const v = VIDEOS.find((x) => x.id === cur);
+    load(cur, true, v.chapters[+b.dataset.i].t);
+  });
+  $('video').addEventListener('timeupdate', () => {
+    const v = VIDEOS.find((x) => x.id === cur);
+    const t = $('video').currentTime;
+    let k = 0;
+    v.chapters.forEach((c, i) => { if (c.t <= t + 0.2) k = i; });
+    document.querySelectorAll('#chapters .ch').forEach((b, i) => b.setAttribute('aria-current', String(i === k)));
+  });
+  $('ftbody').innerHTML = FRAMES.map((r) => `<tr><td>${esc(r.label)}</td><td class="dim">${r.frames}</td><td>${r.avg}</td><td${r.p95 > 20 ? ' class="bad"' : ''}>${r.p95}</td><td${r.worst > 33 ? ' class="bad"' : ''}>${r.worst}</td></tr>`).join('');
+  $('ftnote').textContent = FRAMES_NOTE;
+  load((location.hash || '').slice(1) || VIDEOS[0].id, false);
+})();
+</script>
+</body>
+</html>
