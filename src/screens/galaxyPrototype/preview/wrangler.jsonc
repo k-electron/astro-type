@@ -1,0 +1,9 @@
+{
+  // PROTOTYPE (#199): a throwaway Cloudflare preview of the Galaxy Map journey.
+  // A separate Worker, never the production Worker "astro-type". deploy.sh fills ./site.
+  "name": "astro-type-galaxy-prototype",
+  "compatibility_date": "2026-10-24",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "./site" }
+}

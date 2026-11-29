@@ -122,3 +122,7 @@ A live Run's Stars use the card's bars (90%; 95% and the 2 ★ WPM; 98% and the 
   - **Waiting and cost:** `idle()` resolves when no transition plays. `layers()` and `setLayerVisible(name, bool)` let you measure what each layer costs.
 - **Screenshots:** `node src/screens/galaxyPrototype/shots.mjs [--gpu] [--fast] [--only=a,b] [--sizes=1280x800,1920x1080] [--dpr=2]`. `--gpu` runs headed Chromium on ANGLE Metal. Headless SwiftShader numbers are much slower than a real GPU and have a ~40 ms floor even with every layer hidden.
 - **Part 2's recorder:** `node src/screens/galaxyPrototype/record.mjs [--gpu] [--noshots] [--slow=4] [--only=debriefs,run,hangar,analytics,free-flight] [--sizes=…]`. Frame stats: `--gpu --noshots`. Mid-frame screenshots: `--slow=4` (into `shots/journey/`). It prints a table per size (each transition's p95 and worst frame interval) and the key-drop checks.
+
+## Cloudflare preview
+
+`preview/deploy.sh` builds the standalone prototype and deploys it to its own Worker, https://astro-type-galaxy-prototype.k-electron.workers.dev. It needs a local `wrangler login`, and it never touches the production Worker `astro-type`. Add `?galaxy=<scenario>` to open a given scenario. To take it down, run `pnpm exec wrangler delete --name astro-type-galaxy-prototype`.
