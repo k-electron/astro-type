@@ -4,7 +4,14 @@
  * are the HUD strip, the Waypoint card pinned to the selection, the Co-pilot's
  * speech bubble, the scenario switcher and the frame meter.
  */
-import { Activity, Lock, Package, Rocket, Volume2 } from 'lucide-react';
+import {
+  Activity,
+  Lock,
+  Package,
+  Rocket,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   COPILOT_LEFT,
@@ -14,9 +21,14 @@ import {
   HUD_H,
   type UiState,
 } from './GalaxyScene';
+import { GameProvider } from '../../app/useGame';
+import { Journey } from './journey';
 import { SECTORS, waypoint } from './path';
+import { BayFace, Places, useJourney } from './places';
+import { createProtoGame, type ProtoGame } from './protoGame';
 import { lockedReason, SCENARIO_NAMES, sectorStars } from './scenarios';
 import './galaxy.css';
+import './journey.css';
 
 export function isGalaxyPrototype(): boolean {
   return (
@@ -34,8 +46,11 @@ const noopSubscribe = () => () => {};
 export function GalaxyPrototype() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [scene, setScene] = useState<GalaxyScene | null>(null);
+  const [journey, setJourney] = useState<Journey | null>(null);
   const chrome = param('chrome') !== '0';
   const showFps = param('fps') === '1';
+  // Part 2: the prototype's own real Game, made once (its Save lives in memory).
+  const [proto] = useState<ProtoGame>(() => createProtoGame(1610));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -43,9 +58,15 @@ export function GalaxyPrototype() {
     const s = new GalaxyScene(canvas, param('galaxy') ?? 'first-open', {
       chrome,
     });
+    const j = new Journey(s, proto);
     setScene(s);
-    return () => s.destroy();
-  }, [chrome]);
+    setJourney(j);
+    return () => {
+      j.destroy();
+      s.destroy();
+    };
+  }, [chrome, proto]);
+  useEffect(() => () => proto.destroy(), [proto]);
 
   const ui = useSyncExternalStore(
     scene?.subscribe ?? noopSubscribe,
@@ -53,26 +74,68 @@ export function GalaxyPrototype() {
   );
 
   return (
-    <div className="gx-root">
-      <canvas ref={canvasRef} className="gx-canvas" />
-      {scene && ui && (
-        <>
-          <Hud scene={scene} ui={ui} />
-          <Card scene={scene} ui={ui} />
-          <Bubble scene={scene} ui={ui} chrome={chrome} />
-          <Toast ui={ui} />
-          {chrome && <ScenarioPill scene={scene} ui={ui} />}
-          {showFps && <FrameMeterView scene={scene} />}
-        </>
-      )}
-    </div>
+    <GameProvider game={proto.game} onFrame={proto.onFrame}>
+      <div className="gx-root" style={{ ['--header-height' as string]: `${HUD_H}px` }}>
+        <div className="gx-turn" ref={journey?.ref('turnWrap')}>
+          <div className="gx-cube" ref={journey?.ref('cube')}>
+            <div className="gx-stage" ref={journey?.ref('stage')}>
+              <canvas ref={canvasRef} className="gx-canvas" />
+              {scene && ui && (
+                <>
+                  <Card scene={scene} ui={ui} />
+                  <Bubble scene={scene} ui={ui} chrome={chrome} />
+                  <Toast ui={ui} />
+                </>
+              )}
+            </div>
+            {journey && <BayMount journey={journey} />}
+          </div>
+        </div>
+        {journey && <Places journey={journey} chrome={chrome} />}
+        {scene && ui && journey && <Hud scene={scene} ui={ui} journey={journey} />}
+        <div className="gx-fly" ref={journey?.ref('fly')} />
+        {scene && ui && chrome && journey && (
+          <PillWhenAllowed journey={journey}>
+            <ScenarioPill scene={scene} ui={ui} />
+          </PillWhenAllowed>
+        )}
+        {scene && showFps && <FrameMeterView scene={scene} />}
+      </div>
+    </GameProvider>
   );
+}
+
+/** The scenario switcher shows on the map and the Debrief only. */
+function PillWhenAllowed({
+  journey,
+  children,
+}: {
+  journey: Journey;
+  children: React.ReactNode;
+}) {
+  const ui = useJourney(journey);
+  return ui.place === 'map' || ui.place === 'debrief' ? <>{children}</> : null;
+}
+
+function BayMount({ journey }: { journey: Journey }) {
+  const ui = useJourney(journey);
+  return ui.hangar ? <BayFace journey={journey} /> : null;
 }
 
 // ---------- HUD strip ----------
 
-function Hud({ scene, ui }: { scene: GalaxyScene; ui: UiState }) {
+function Hud({
+  scene,
+  ui,
+  journey,
+}: {
+  scene: GalaxyScene;
+  ui: UiState;
+  journey: Journey;
+}) {
   const sector = SECTORS[ui.sector];
+  const ju = useJourney(journey);
+  const onMap = ju.place === 'map';
   return (
     <header className="gx-hud" style={{ height: HUD_H }}>
       <nav className="gx-hud-where">
@@ -80,7 +143,7 @@ function Hud({ scene, ui }: { scene: GalaxyScene; ui: UiState }) {
           type="button"
           className="gx-crumb"
           onClick={() => scene.zoomOut()}
-          disabled={ui.zoom === 'galaxy'}
+          disabled={ui.zoom === 'galaxy' || !onMap}
         >
           <span className="gx-crumb-dot" />
           Galaxy
@@ -106,10 +169,9 @@ function Hud({ scene, ui }: { scene: GalaxyScene; ui: UiState }) {
         </span>
         <button
           type="button"
-          className="gx-hud-btn"
-          onClick={() =>
-            scene.toast('Analytics rises out of the console in part 2')
-          }
+          className={`gx-hud-btn${ju.place === 'analytics' ? ' gx-hud-on' : ''}`}
+          onClick={() => journey.openAnalytics()}
+          disabled={!onMap && ju.place !== 'analytics'}
           title="Analytics"
         >
           <Activity size={15} />
@@ -117,10 +179,9 @@ function Hud({ scene, ui }: { scene: GalaxyScene; ui: UiState }) {
         </button>
         <button
           type="button"
-          className="gx-hud-btn"
-          onClick={() =>
-            scene.toast('The turn into the Hangar bay comes in part 2')
-          }
+          className={`gx-hud-btn${ju.place === 'hangar' ? ' gx-hud-on' : ''}`}
+          onClick={() => journey.openHangar()}
+          disabled={!onMap && ju.place !== 'hangar'}
           title="Hangar"
         >
           <Rocket size={15} />
@@ -129,10 +190,10 @@ function Hud({ scene, ui }: { scene: GalaxyScene; ui: UiState }) {
         <button
           type="button"
           className="gx-hud-btn gx-icon-only"
-          onClick={() => scene.toast('Sound settings stay as today')}
-          title="Sound"
+          onClick={() => journey.toggleMute()}
+          title={ju.muted ? 'Transition sounds off' : 'Transition sounds on'}
         >
-          <Volume2 size={15} />
+          {ju.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
         </button>
       </div>
     </header>

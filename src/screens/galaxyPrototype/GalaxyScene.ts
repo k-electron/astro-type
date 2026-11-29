@@ -118,6 +118,20 @@ export interface UiState {
   droppedKeys: number;
 }
 
+/** Part 2: what the scene asks of the journey (the places beyond the map). */
+export interface SceneHooks {
+  /** A chip or [Fly] asks for a Run of Waypoint `n`. */
+  launch(n: number, mode: 'waypoint' | 'detour'): void;
+  /** A chip asks to close the Debrief. */
+  closeDebrief(): void;
+  /** The black hole was clicked. */
+  freeFlight(): void;
+  /** A scenario was loaded (or the first one): the journey resets, then opens it. */
+  scenarioLoaded(): void;
+  /** Who owns the keys now: the map, the Debrief over it, or the place on top (`pass`). */
+  keyMode(): 'map' | 'debrief' | 'pass';
+}
+
 const FONT_UI = 'Inter, ui-sans-serif, system-ui, sans-serif';
 const FONT_MONO = '"JetBrains Mono", ui-monospace, monospace';
 const LOCKED_TINT = 0x475569;
@@ -217,6 +231,21 @@ export class GalaxyScene {
   private readonly dim = new Graphics();
   private readonly chromeLayer = new Container();
   private readonly fade = new Graphics();
+  /** Part 2: holds every map layer, so the fall into the black hole can swirl them as one. */
+  private readonly mapRoot = new Container();
+  /** Part 2: 0 on the map, 1 dived into a Waypoint (the world fades, the stars stay). */
+  diveFade = 0;
+  /** Part 2: 0 on the map, 1 fallen into the black hole. */
+  fall = 0;
+  /** Part 2: the Co-pilot portrait's and black hole's alpha (they leave for the Run and the places). */
+  chromeAlpha = 1;
+  holeAlpha = 1;
+  /** Part 2: a slow drift forward while a Run plays behind the deck (0 = none). */
+  drift = 0;
+  /** Part 2: the moon leaving its Waypoint (0..1). */
+  private moonLeave = 0;
+  private holeSpin = 0;
+  hooks: SceneHooks | null = null;
   private galaxyRoute = new Graphics();
   private haze!: Sprite;
   private dust!: Sprite;
@@ -238,7 +267,7 @@ export class GalaxyScene {
     w: Waypoint;
     angle: number;
   } | null = null;
-  private badges: { w: Waypoint; root: Container }[] = [];
+  private badges: { w: Waypoint; root: Container; pop?: number }[] = [];
   private chainMarks: { a: Waypoint; b: Waypoint; t: Text }[] = [];
   private pulses: {
     sprite: Sprite;
@@ -429,7 +458,8 @@ export class GalaxyScene {
     this.installDebug();
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.loop);
-    void this.opening();
+    if (this.hooks) this.hooks.scenarioLoaded();
+    else void this.opening();
   }
 
   destroy(): void {
@@ -515,17 +545,15 @@ export class GalaxyScene {
     this.buildBlackHole();
     this.buildCopilot();
 
-    app.stage.addChild(
+    this.mapRoot.addChild(
       this.stars.back,
       this.galaxyLayer,
       this.world,
       this.stars.front,
       this.screenFx,
       this.labelLayer,
-      this.dim,
-      this.chromeLayer,
-      this.fade,
     );
+    app.stage.addChild(this.mapRoot, this.dim, this.chromeLayer, this.fade);
   }
 
   private buildBlackHole(): void {
@@ -1114,6 +1142,12 @@ export class GalaxyScene {
 
   private update(dt: number): void {
     this.time += dt;
+    if (this.drift > 0 && !this.transitions.busy) {
+      this.camera = {
+        ...this.camera,
+        s: this.camera.s * (1 + this.drift * dt * 0.00004),
+      };
+    }
     const t = this.time / 1000;
     const cam = this.camera;
     const vc = this.viewCentre();
@@ -1219,32 +1253,41 @@ export class GalaxyScene {
     // The Detour moon: a tilted orbit, behind the planet on its far side.
     if (this.moon) {
       const m = this.moon;
-      m.angle += (dt / 1000) * 0.9;
-      const R = m.w.radius * 3.1;
+      const lv = this.moonLeave;
+      m.angle += (dt / 1000) * (0.9 + 5 * lv * lv);
+      const R = m.w.radius * 3.1 * (1 + 5 * lv ** 2.2);
       const mx = m.w.x + Math.cos(m.angle) * R;
-      const my = m.w.y + Math.sin(m.angle) * R * 0.42;
+      const my = m.w.y + Math.sin(m.angle) * R * 0.42 - lv ** 2 * 260;
       m.trail.rotation = m.angle;
       const behind = Math.sin(m.angle) < 0;
       const parent = behind ? this.moonBack : this.moonFront;
       if (m.body.parent !== parent) {
         parent.addChild(m.glow, m.body);
       }
-      const depth = 0.85 + 0.15 * Math.sin(m.angle);
+      const depth = (0.85 + 0.15 * Math.sin(m.angle)) * (1 - 0.6 * lv);
       m.body.position.set(mx, my);
       m.body.scale.set(((m.w.radius * 0.42) / PLANET_R) * depth);
       m.body.rotation = -m.angle * 0.3;
+      m.body.alpha = 1 - smoothstep(0.7, 1, lv);
       m.glow.position.set(mx, my);
-      m.glow.alpha = 0.45 + 0.15 * Math.sin(t * 3);
+      m.glow.alpha =
+        (0.45 + 0.15 * Math.sin(t * 3) + 0.8 * Math.sin(Math.PI * lv)) *
+        (1 - smoothstep(0.75, 1, lv));
+      m.glow.scale.set(((m.w.radius * 1.8) / 64) * (1 + 1.5 * lv));
+      m.orbit.scale.set(1 + 5 * lv ** 2.2, 0.42 * (1 + 5 * lv ** 2.2));
+      m.orbit.alpha = 1 - smoothstep(0, 0.6, lv);
       const p = this.toScreen(m.w.x, m.w.y);
       const vis = wa > 0.01;
       const top = p.y - m.w.radius * cam.s * 1.6 - 14;
       m.label.visible = vis;
-      m.label.alpha = wa;
+      m.label.alpha = wa * (1 - smoothstep(0, 0.3, lv));
       m.label.position.set(Math.round(p.x), Math.round(top - 26));
       for (const [i, pip] of m.pips.entries()) {
         pip.visible = vis;
         pip.alpha =
-          wa * (i < (this.ui.profile.detour?.runsDone ?? 0) ? 1 : 0.85);
+          wa *
+          (i < (this.ui.profile.detour?.runsDone ?? 0) ? 1 : 0.85) *
+          (1 - smoothstep(0, 0.3, lv));
         pip.position.set(
           Math.round(p.x + (i - (m.pips.length - 1) / 2) * 13),
           Math.round(top),
@@ -1255,6 +1298,12 @@ export class GalaxyScene {
       const p = this.toScreen(b.w.x, b.w.y);
       b.root.visible = wa > 0.01;
       b.root.alpha = wa;
+      if (b.pop !== undefined && b.pop < 1) {
+        b.pop = Math.min(1, b.pop + dt / 600);
+        const e = b.pop;
+        b.root.scale.set(e < 1 ? 0.4 + 0.6 * ease.outCubic(e) + 0.25 * Math.sin(Math.PI * e) : 1);
+        b.root.alpha = wa * Math.min(1, e * 2.5);
+      }
       b.root.position.set(
         Math.round(p.x),
         Math.round(p.y - b.w.radius * cam.s - 18),
@@ -1333,6 +1382,64 @@ export class GalaxyScene {
       b.alpha = speaking ? 1 : 0.6;
     }
 
+    // Part 2: the dive into a Waypoint fades the world; the stars stay.
+    const keep = 1 - this.diveFade;
+    this.world.alpha = keep;
+    this.galaxyLayer.alpha = keep;
+    this.labelLayer.alpha = keep;
+    this.screenFx.alpha = keep;
+    this.world.visible = keep > 0.003;
+    this.galaxyLayer.visible = keep > 0.003;
+    // Part 2: the fall into the black hole swirls the whole map into it.
+    const k = this.fall;
+    const hx = this.W - 58;
+    const hy = this.H - 58;
+    if (k > 0) {
+      // Phase one: the map swirls into the hole as it drifts to the centre
+      // and grows; phase two: its black core swells over the whole view,
+      // the disc and its glow fading before they get coarse.
+      const into = k ** 1.35;
+      const c = smoothstep(0.05, 0.7, k);
+      const px = hx + (this.W / 2 - hx) * c;
+      const py = hy + (this.H / 2 - hy) * c;
+      this.mapRoot.pivot.set(hx, hy);
+      this.mapRoot.position.set(px, py);
+      this.mapRoot.rotation = into * 2.6;
+      this.mapRoot.scale.set(Math.max(0.02, 1 - 0.98 * into));
+      this.mapRoot.alpha = 1 - smoothstep(0.5, 0.85, k);
+      bh.root.position.set(px, py);
+      bh.root.scale.set(
+        bhs *
+          (1 +
+            3 * smoothstep(0, 0.55, k) +
+            75 * smoothstep(0.45, 1, k) ** 2),
+      );
+      this.holeSpin += k * k * (dt / 1000) * 14;
+      bh.discA.rotation += this.holeSpin;
+      bh.discB.rotation += this.holeSpin * 1.4;
+      const disc = 1 - smoothstep(0.5, 0.72, k);
+      bh.discA.alpha = Math.min(1, 1 + 0.6 * smoothstep(0, 0.4, k)) * disc;
+      bh.discB.alpha = 0.8 * disc;
+      bh.ring.alpha = 1 - smoothstep(0.55, 0.8, k);
+      bh.glow.alpha *= 1 - smoothstep(0.35, 0.6, k);
+      bh.label.alpha *= 1 - smoothstep(0, 0.2, k);
+      for (const p of bh.particles) p.s.alpha *= 1 - smoothstep(0.3, 0.55, k);
+    } else {
+      this.mapRoot.pivot.set(0, 0);
+      this.mapRoot.position.set(0, 0);
+      this.mapRoot.rotation = 0;
+      this.mapRoot.scale.set(1);
+      this.mapRoot.alpha = 1;
+      bh.root.position.set(hx, hy);
+      bh.discA.alpha = 1;
+      bh.discB.alpha = 0.8;
+      bh.ring.alpha = 1;
+    }
+    bh.root.alpha = this.holeAlpha;
+    bh.root.visible = this.holeAlpha > 0.003;
+    cp.root.alpha = this.chromeAlpha * (1 - smoothstep(0, 0.3, k));
+    cp.root.visible = cp.root.alpha > 0.003;
+
     this.dim.alpha = this.dimAlpha;
     this.fade.alpha = this.fadeAlpha;
     this.fade.visible = this.fadeAlpha > 0.001;
@@ -1388,7 +1495,7 @@ export class GalaxyScene {
     for (const c of hidden) c.visible = false;
   }
 
-  private async opening(): Promise<void> {
+  async opening(): Promise<void> {
     this.warm();
     const ui = this.ui;
     const start = this.galaxyView(ui.sector);
@@ -1519,7 +1626,7 @@ export class GalaxyScene {
     if (this.moon && moonAngle !== undefined) this.moon.angle = moonAngle;
   }
 
-  private say(line: CopilotLine | null): void {
+  say(line: CopilotLine | null): void {
     this.set({ copilot: line, copilotId: this.ui.copilotId + 1 });
     if (line) this.copilot.speakUntil = this.time + 600 + line.text.length * 22;
   }
@@ -1649,7 +1756,15 @@ export class GalaxyScene {
       this.glideTo(SECTORS[a.sector].waypoints[0].n);
       return;
     }
+    if (a.kind === 'close') {
+      this.hooks?.closeDebrief();
+      return;
+    }
     const n = a.n;
+    if (this.hooks) {
+      this.hooks.launch(n, a.kind === 'detour' ? 'detour' : 'waypoint');
+      return;
+    }
     const label =
       a.kind === 'detour' ? 'Detour Run' : `${waypoint(n).name} Run`;
     void this.transitions.sequence('fly-chip', async (alive) => {
@@ -1662,7 +1777,7 @@ export class GalaxyScene {
   }
 
   /** goTo without its own lock (inside a sequence already holding one). */
-  private async goToInner(n: number): Promise<boolean> {
+  async goToInner(n: number): Promise<boolean> {
     const w = waypoint(n);
     const fromZoom = this.ui.zoom;
     const sameSystem =
@@ -1697,6 +1812,10 @@ export class GalaxyScene {
 
   freeFlight(): boolean {
     if (this.transitions.busy) return false;
+    if (this.hooks) {
+      this.hooks.freeFlight();
+      return true;
+    }
     this.blackHole.pulse = 1;
     this.toast('Free Flight: the fall into the black hole comes in part 2');
     void this.transitions.hold('black-hole-pulse', 500);
@@ -1709,6 +1828,158 @@ export class GalaxyScene {
     return this.transitions.tween(name, ms, (t) => {
       this.dimAlpha = from + (alpha - from) * ease.inOutSine(t);
     });
+  }
+
+  // ---------- Part 2: what the journey drives ----------
+
+  /** Change the UI snapshot (the journey's moves). */
+  patch(p: Partial<UiState>): void {
+    this.set(p);
+  }
+
+  /** A camera move on the transition runner (recorded under `name`). */
+  flyCamera(
+    name: string,
+    to: Camera,
+    ms: number,
+    rho = 1.2,
+    easing = ease.inOutCubic,
+  ): Promise<boolean> {
+    return this.fly(name, to, ms, rho, easing);
+  }
+
+  /** Fade the whole view to black (1) or back (0). */
+  fadeTo(alpha: number, ms: number, name = 'fade'): Promise<boolean> {
+    const from = this.fadeAlpha;
+    return this.transitions.tween(name, ms, (t) => {
+      this.fadeAlpha = from + (alpha - from) * ease.inOutSine(t);
+    });
+  }
+  setFade(alpha: number): void {
+    this.fadeAlpha = alpha;
+  }
+  setDim(alpha: number): void {
+    this.dimAlpha = alpha;
+  }
+  get dimNow(): number {
+    return this.dimAlpha;
+  }
+
+  /** Park the camera at Waypoint `n`, at system zoom, with no flight (back from a Run). */
+  parkAt(n: number): void {
+    const w = waypoint(n);
+    this.camera = this.systemView(n);
+    this.prevCamera = copyCamera(this.camera);
+    this.set({ zoom: 'system', sector: w.sector, waypoint: n });
+  }
+
+  /** Where Waypoint `n` is on screen now, with its radius in pixels. */
+  waypointOnScreen(n: number): { x: number; y: number; r: number } {
+    const w = waypoint(n);
+    const p = this.toScreen(w.x, w.y);
+    return { ...p, r: w.radius * this.camera.s };
+  }
+
+  /** The black hole's centre on screen (fixed in the corner). */
+  blackHoleScreen(): { x: number; y: number } {
+    return { x: this.W - 58, y: this.H - 58 };
+  }
+
+  /** One more Star shows in the fuel gauge (a Star flying in has landed). */
+  bumpGauge(): void {
+    const g = this.ui.gauge;
+    this.set({ gauge: { ...g, stars: Math.min(g.max, g.stars + 1) } });
+  }
+
+  /** The best Stars on Waypoint `n` rise: the map, its unlocks and the gauge follow. */
+  setBest(n: number, stars: number): void {
+    const profile = {
+      ...this.ui.profile,
+      stars: { ...this.ui.profile.stars, [n]: stars },
+    };
+    this.set({ profile });
+    const before = this.waypoints.map((v) => v.litTarget);
+    for (const v of this.waypoints) {
+      v.litTarget = this.isOpen(v.w.n) ? 1 : 0;
+    }
+    this.redrawRoutes();
+    for (const [i, v] of this.waypoints.entries()) {
+      v.litTarget = this.isOpen(v.w.n) ? 1 : 0;
+      if (v.litTarget > before[i]) {
+        v.lit = 0;
+        this.pulseAt(v.w.x, v.w.y, SECTORS[v.w.sector].color, 260);
+      }
+      if (v.w.n === n) v.pop = 1;
+      this.refreshWaypointLabel(v);
+    }
+    for (const v of this.systems) this.refreshSystemLabel(v);
+    this.set({ gauge: this.gaugeFor(this.ui) });
+  }
+
+  addCredits(x: number): void {
+    this.set({
+      profile: { ...this.ui.profile, credits: this.ui.profile.credits + x },
+    });
+  }
+
+  /** A Detour Run is done: its moon shows one more Run mark. */
+  setDetourRuns(runsDone: number): void {
+    const d = this.ui.profile.detour;
+    if (!d) return;
+    this.set({ profile: { ...this.ui.profile, detour: { ...d, runsDone } } });
+    this.redrawRoutes();
+  }
+
+  /** The Detour is passed: the moon spirals out and away, and the Waypoint gets its badge. */
+  async moonLeaves(name = 'moon-leave'): Promise<boolean> {
+    const d = this.ui.profile.detour;
+    if (!d || !this.moon) return true;
+    const w = waypoint(d.waypoint);
+    this.moonLeave = 0;
+    const ok = await this.transitions.tween(name, 1500, (t) => {
+      this.moonLeave = ease.inOutSine(t);
+    });
+    if (!ok) return false;
+    this.moonLeave = 0;
+    this.set({
+      profile: {
+        ...this.ui.profile,
+        detour: undefined,
+        fixed: [
+          ...this.ui.profile.fixed,
+          { waypoint: w.n, label: `${d.key} fixed` },
+        ],
+      },
+    });
+    this.redrawRoutes();
+    const badge = this.badges.find((b) => b.w.n === w.n);
+    if (badge) badge.pop = 0;
+    this.pulseAt(w.x, w.y, 0x34d399, 300);
+    return true;
+  }
+
+  private pulseAt(wx: number, wy: number, color: number, size: number): void {
+    const sp = new Sprite(this.tex.pulse);
+    sp.anchor.set(0.5);
+    sp.tint = color;
+    sp.blendMode = 'add' as BLEND_MODES;
+    this.screenFx.addChild(sp);
+    this.pulses.push({ sprite: sp, age: 0, life: 1100, size, wx, wy });
+  }
+
+  /** The black hole pulses (it was clicked). */
+  pulseHole(): void {
+    this.blackHole.pulse = 1;
+  }
+
+  /** A transition the journey names, on the shared runner (its lock, its stats). */
+  tween(name: string, ms: number, update: (t: number) => void): Promise<boolean> {
+    return this.transitions.tween(name, ms, update);
+  }
+
+  /** The renderer and its viewport, for the recorder. */
+  get rendererName(): string | undefined {
+    return this.app?.renderer.name;
   }
 
   toast(text: string): void {
@@ -1726,7 +1997,15 @@ export class GalaxyScene {
     window.history.replaceState(null, '', url);
     this.buildContent();
     this.reticleState.a = 0;
-    void this.opening();
+    this.diveFade = 0;
+    this.fall = 0;
+    this.chromeAlpha = 1;
+    this.holeAlpha = 1;
+    this.drift = 0;
+    this.dimAlpha = 0;
+    this.moonLeave = 0;
+    if (this.hooks) this.hooks.scenarioLoaded();
+    else void this.opening();
   }
 
   cycleScenario(dir: 1 | -1): void {
@@ -1745,9 +2024,17 @@ export class GalaxyScene {
   }
 
   private onKey = (e: KeyboardEvent): void => {
+    // Part 2: while any transition plays, every key is dropped, whatever
+    // place is showing: none reaches the map, a panel or the real game.
+    if (this.transitions.busy && !e.metaKey && !e.ctrlKey) {
+      this.drop(e);
+      return;
+    }
+    const mode = this.hooks?.keyMode() ?? 'map';
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'))
       return;
+    if (mode === 'pass') return;
     // The prototype's own chrome: scenario cycling (Shift + arrows, or [ and ]).
     if (
       (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) ||
@@ -1775,6 +2062,11 @@ export class GalaxyScene {
     }
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (mode === 'debrief') {
+      if (e.key === 'Enter') this.pressChip(0);
+      else if (e.key === 'Escape') this.hooks?.closeDebrief();
+      return;
+    }
     if (e.key === 'Enter') this.pressChip(0);
     else if (e.key === 'Escape') this.zoomOut();
     else if (e.key === ' ') this.zoomIn();
@@ -1920,6 +2212,10 @@ export class GalaxyScene {
       }),
       frames: () => this.meter.stats(),
       transitionStats: () => [...this.transitions.records],
+      /** Screenshots only: play every transition `k` times slower (frame stats then mean nothing). */
+      slowmo: (k: number) => {
+        this.transitions.timeScale = k;
+      },
       resetTransitionStats: () => {
         this.transitions.records.length = 0;
       },

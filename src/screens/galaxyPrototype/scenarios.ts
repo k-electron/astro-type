@@ -8,7 +8,9 @@ export type ChipAction =
   | { kind: 'fly'; n: number }
   | { kind: 'detour'; n: number }
   | { kind: 'say'; line: CopilotLine }
-  | { kind: 'jump'; sector: number };
+  | { kind: 'jump'; sector: number }
+  /** Part 2: close the Debrief, back to the map. */
+  | { kind: 'close' };
 
 export interface Chip {
   label: string;
@@ -23,6 +25,23 @@ export interface CopilotLine {
   big?: boolean;
 }
 
+/**
+ * Part 2: a Debrief scenario. The map opens already at the star system (back
+ * from a Run), and the Debrief shows over it. Its Run is a real one: the
+ * Waypoint's text played through a headless Game by the made-up beginner
+ * typist (tests/shared/beginnerTypist), so its keyboard and strips are real.
+ */
+export interface DebriefSpec {
+  kind: 'waypoint' | 'detour';
+  waypoint: number;
+  /** The typist's seed and tuning (pace below 1 is faster; miss scales the Misses). */
+  seed: number;
+  pace: number;
+  miss: number;
+  /** A Detour's key misses this much more often than the rest. */
+  keyMiss?: number;
+}
+
 export interface Profile {
   /** Best Stars per Waypoint number. Missing means 0. */
   stars: Record<number, number>;
@@ -32,6 +51,8 @@ export interface Profile {
   detour?: { waypoint: number; key: string; runsDone: number; runs: number };
   fixed: { waypoint: number; label: string }[];
   copilot: CopilotLine;
+  /** Part 2: open on this Debrief, over the map at the star system. */
+  debrief?: DebriefSpec;
   /** A Sector whose gate was just reached: the big flight plays after the opening. */
   sectorOpens?: {
     sector: number;
@@ -154,6 +175,55 @@ export const SCENARIOS: Record<string, Profile> = {
     copilot: {
       text: 'Cruise 35 needs 2 Stars to open Cruise 40: 35 WPM at 95% does it.',
       chips: [fly(48)],
+    },
+  },
+  'debrief-waypoint': {
+    stars: { ...filled(1, 8, [3, 2, 2, 3, 2, 2, 3, 2]), 9: 3, 10: 2, 11: 2, 12: 1 },
+    credits: 1385,
+    current: 12,
+    fixed: [],
+    copilot: {
+      text: 'Q and P has its first Star. A and ; would like a second.',
+      chips: [fly(12)],
+    },
+    debrief: { kind: 'waypoint', waypoint: 12, seed: 7, pace: 0.62, miss: 0.3 },
+  },
+  'debrief-detour': {
+    stars: { ...filled(1, 8, [3, 2, 2, 2, 2, 2, 3, 2]), 9: 2, 10: 2 },
+    credits: 1610,
+    current: 11,
+    detour: { waypoint: 11, key: 'E', runsDone: 2, runs: 5 },
+    fixed: [{ waypoint: 3, label: 'S fixed' }],
+    copilot: {
+      text: 'E keeps slipping since the top row came in. Two Detour Runs done; three to go.',
+      chips: [{ label: 'Fly the Detour', action: { kind: 'detour', n: 11 } }],
+    },
+    debrief: {
+      kind: 'detour',
+      waypoint: 11,
+      seed: 3,
+      pace: 0.85,
+      miss: 0.5,
+      keyMiss: 0.5,
+    },
+  },
+  'debrief-detour-passed': {
+    stars: { ...filled(1, 8, [3, 2, 2, 2, 2, 2, 3, 2]), 9: 2, 10: 2 },
+    credits: 1610,
+    current: 11,
+    detour: { waypoint: 11, key: 'E', runsDone: 3, runs: 5 },
+    fixed: [{ waypoint: 3, label: 'S fixed' }],
+    copilot: {
+      text: 'E is back where it was. W and O still needs its first Star.',
+      chips: [fly(11)],
+    },
+    debrief: {
+      kind: 'detour',
+      waypoint: 11,
+      seed: 8,
+      pace: 0.8,
+      miss: 0.5,
+      keyMiss: 0.6,
     },
   },
 };

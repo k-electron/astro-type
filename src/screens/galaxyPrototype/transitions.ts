@@ -45,10 +45,21 @@ export class Transitions {
   readonly records: TransitionRecord[] = [];
   private generation = 0;
   private now = performance.now();
+  /** For the recorder's screenshots only: every tween takes this many times longer. */
+  timeScale = 1;
 
   /** Is any transition playing? Input is dropped while it is. */
   get busy(): boolean {
     return this.locks > 0 || this.running.some((r) => !r.open);
+  }
+
+  /** Resolves on the first frame no transition plays. */
+  whenIdle(): Promise<void> {
+    return new Promise((resolve) => {
+      const check = () =>
+        this.busy ? requestAnimationFrame(check) : resolve();
+      check();
+    });
   }
 
   /** The names playing now, outermost first. */
@@ -71,7 +82,7 @@ export class Transitions {
       this.running.push({
         name,
         start: this.now,
-        ms: Math.max(1, ms),
+        ms: Math.max(1, ms) * this.timeScale,
         update,
         resolve,
         intervals: [],

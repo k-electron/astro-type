@@ -1,0 +1,758 @@
+/* PROTOTYPE (#199), part 2: the places beyond the map and the layers their transitions move. */
+
+/* ---------- The map as one face of a cube (the turn into the bay) ---------- */
+.gx-turn {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  perspective-origin: 50% 50%;
+}
+.gx-cube {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+}
+.gx-stage {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 100%;
+  backface-visibility: hidden;
+}
+.gx-bay {
+  position: absolute;
+  inset: 0;
+  transform: translateX(50vw) translateZ(50vw) rotateY(-90deg);
+  background: #030712;
+  overflow: hidden;
+  backface-visibility: hidden;
+}
+.gx-bay-canvas {
+  position: absolute;
+  inset: 0;
+}
+.gx-bay-sign {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 11px;
+  letter-spacing: 0.32em;
+  color: rgba(165, 243, 252, 0.75);
+  padding: 4px 12px;
+  border: 1px solid rgba(103, 232, 249, 0.3);
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.6);
+  text-shadow: 0 0 10px rgba(34, 211, 238, 0.6);
+}
+
+/* ---------- The real screens, set into a place ---------- */
+.gx-place {
+  position: absolute;
+  inset: 0;
+  transform: translateZ(0);
+  user-select: text;
+}
+.gx-place [role="dialog"] {
+  background: transparent !important;
+  backdrop-filter: none !important;
+}
+.gx-dash [role="dialog"],
+.gx-ff-panel [role="dialog"] {
+  top: 0 !important;
+}
+/* The map has no "Start Stage": the Co-pilot's chip launches Runs. */
+.gx-place button[title="Start Stage"] {
+  display: none !important;
+}
+.gx-hangar [role="dialog"] > div {
+  box-shadow:
+    0 30px 80px rgba(0, 0, 0, 0.65),
+    0 0 50px rgba(34, 211, 238, 0.14);
+  border-color: rgba(103, 232, 249, 0.35);
+}
+
+/* ---------- The Run ---------- */
+.gx-run {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  transform-origin: 50% 55%;
+}
+.gx-run-col {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  margin: 0 auto;
+  max-width: 1280px;
+  padding: 12px 24px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.gx-run-deck {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  transform-origin: 50% 0%;
+}
+.gx-form-ring {
+  position: absolute;
+  width: 760px;
+  height: 220px;
+  border-radius: 50%;
+  border: 2px solid rgba(165, 243, 252, 0.85);
+  box-shadow:
+    0 0 40px rgba(34, 211, 238, 0.55),
+    inset 0 0 40px rgba(34, 211, 238, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+/* ---------- Pause: the view dims ---------- */
+.gx-pause {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(
+    ellipse at 50% 45%,
+    rgba(2, 6, 23, 0.55),
+    rgba(2, 6, 23, 0.82)
+  );
+}
+.gx-pause-card {
+  width: 320px;
+  padding: 20px 20px 18px;
+  border-radius: 16px;
+  background: linear-gradient(170deg, rgba(8, 20, 44, 0.96), rgba(3, 8, 24, 0.96));
+  border: 1px solid rgba(103, 232, 249, 0.32);
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.6),
+    0 0 36px rgba(34, 211, 238, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gx-pause-card h3 {
+  font-size: 20px;
+  font-weight: 700;
+  color: #f8fafc;
+  margin: 0 0 4px;
+}
+.gx-pause-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(51, 65, 85, 0.8);
+  overflow: hidden;
+}
+.gx-pause-progress span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #22d3ee, #a5f3fc);
+}
+.gx-pause-count {
+  font-size: 11px;
+  margin: 0 0 8px;
+}
+.gx-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(71, 85, 105, 0.8);
+  background: rgba(15, 23, 42, 0.9);
+  color: #e2e8f0;
+  font: 500 13px Inter, sans-serif;
+  cursor: pointer;
+}
+.gx-btn:hover {
+  border-color: rgba(103, 232, 249, 0.55);
+}
+.gx-btn kbd {
+  margin-left: auto;
+  font: 500 10px "JetBrains Mono", monospace;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.35);
+}
+.gx-btn-primary {
+  background: linear-gradient(180deg, #67e8f9, #22d3ee);
+  color: #02131c;
+  border-color: transparent;
+  font-weight: 700;
+}
+.gx-btn-quiet {
+  color: #94a3b8;
+}
+.gx-btn-note {
+  margin-left: auto;
+  font-size: 11px;
+  color: #64748b;
+}
+
+/* ---------- Analytics: the console and the dashboard ---------- */
+.gx-dash-clip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 76px;
+  overflow: hidden;
+  z-index: 2;
+}
+.gx-dash {
+  position: absolute;
+  inset: 0;
+}
+.gx-dash [role="dialog"] > div {
+  max-height: 100% !important;
+  box-shadow:
+    0 0 0 1px rgba(103, 232, 249, 0.25),
+    0 0 60px rgba(34, 211, 238, 0.18);
+  background-image: linear-gradient(
+    rgba(34, 211, 238, 0.035) 1px,
+    transparent 1px
+  );
+  background-size: 100% 3px;
+}
+.gx-console {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 76px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  background:
+    linear-gradient(180deg, rgba(30, 41, 59, 0.98), rgba(2, 6, 23, 1) 70%);
+  clip-path: polygon(6% 0, 94% 0, 100% 100%, 0 100%);
+  box-shadow: 0 -20px 60px rgba(2, 6, 23, 0.8);
+}
+.gx-console-lip {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  top: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #67e8f9, #a5f3fc, #67e8f9, transparent);
+  box-shadow: 0 0 18px rgba(34, 211, 238, 0.9);
+}
+.gx-console-lights {
+  display: flex;
+  gap: 7px;
+}
+.gx-console-lights span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22d3ee;
+  box-shadow: 0 0 8px #22d3ee;
+  animation: gx-blink 1.6s ease-in-out infinite;
+}
+.gx-console-lights-r span {
+  background: #fbbf24;
+  box-shadow: 0 0 8px #fbbf24;
+}
+.gx-console-readout {
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: #64748b;
+}
+.gx-console-readout b {
+  color: #a5f3fc;
+  font-weight: 600;
+}
+@keyframes gx-blink {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* ---------- Free Flight: inside the black hole ---------- */
+.gx-ff {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  background: radial-gradient(
+    circle at 50% 55%,
+    rgba(91, 33, 182, 0.32),
+    rgba(2, 6, 23, 0) 62%
+  );
+}
+.gx-ff-swirl {
+  position: absolute;
+  left: 50%;
+  top: 55%;
+  width: 160vmax;
+  height: 160vmax;
+  margin: -80vmax 0 0 -80vmax;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(139, 92, 246, 0) 0deg,
+    rgba(139, 92, 246, 0.16) 40deg,
+    rgba(34, 211, 238, 0) 90deg,
+    rgba(244, 114, 182, 0.12) 160deg,
+    rgba(139, 92, 246, 0) 210deg,
+    rgba(253, 230, 138, 0.08) 280deg,
+    rgba(139, 92, 246, 0) 360deg
+  );
+  mask-image: radial-gradient(circle, transparent 12%, black 30%, transparent 62%);
+  animation: gx-spin 26s linear infinite;
+}
+@keyframes gx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.gx-ff-panel {
+  top: 46px;
+  bottom: 0;
+  inset-inline: 0;
+  transform-origin: 50% 55%;
+}
+.gx-ff-panel [role="dialog"] > div {
+  border-color: rgba(167, 139, 250, 0.5);
+  box-shadow:
+    0 30px 80px rgba(0, 0, 0, 0.65),
+    0 0 60px rgba(139, 92, 246, 0.3);
+}
+
+/* ---------- The Debrief panel ---------- */
+.gx-debrief {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: linear-gradient(170deg, rgba(8, 22, 46, 0.96), rgba(3, 8, 24, 0.96));
+  border: 1px solid rgba(103, 232, 249, 0.3);
+  box-shadow:
+    0 30px 80px rgba(0, 0, 0, 0.6),
+    0 0 44px rgba(34, 211, 238, 0.12);
+  overflow: hidden;
+  user-select: text;
+}
+.gx-debrief::before {
+  content: "";
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(165, 243, 252, 0.9), transparent);
+}
+.gx-debrief-detour {
+  border-color: rgba(196, 181, 253, 0.38);
+  box-shadow:
+    0 30px 80px rgba(0, 0, 0, 0.6),
+    0 0 44px rgba(167, 139, 250, 0.14);
+}
+.gx-db-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 22px 10px;
+}
+.gx-db-head h2 {
+  margin: 2px 0 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #f8fafc;
+  letter-spacing: -0.01em;
+}
+.gx-db-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(71, 85, 105, 0.8);
+  background: rgba(15, 23, 42, 0.8);
+  color: #cbd5e1;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gx-db-close:hover {
+  border-color: rgba(103, 232, 249, 0.6);
+  color: #fff;
+}
+.gx-db-close kbd {
+  font: 500 10px "JetBrains Mono", monospace;
+  color: #94a3b8;
+}
+.gx-db-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 14px 18px;
+  padding: 4px 22px 16px;
+  border-bottom: 1px solid rgba(103, 232, 249, 0.12);
+}
+.gx-db-stars {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.gx-db-run-stars {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gx-dstars {
+  display: flex;
+  gap: 6px;
+  line-height: 1;
+}
+.gx-dstar {
+  display: inline-block;
+  font-size: 44px;
+  color: #1e293b;
+  text-shadow: 0 0 0 transparent;
+  -webkit-text-stroke: 1px rgba(100, 116, 139, 0.6);
+  transition: color 160ms ease, text-shadow 220ms ease;
+}
+.gx-dstar.gx-dstar-on {
+  color: #fbbf24;
+  -webkit-text-stroke: 0;
+  text-shadow:
+    0 0 14px rgba(251, 191, 36, 0.8),
+    0 0 34px rgba(245, 158, 11, 0.45);
+}
+.gx-db-bars {
+  display: flex;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #64748b;
+  margin-top: 4px;
+}
+.gx-db-bars .gx-bar-hit {
+  color: #fcd34d;
+}
+.gx-db-best {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(51, 65, 85, 0.8);
+  background: rgba(2, 6, 23, 0.5);
+}
+.gx-best-stars span {
+  font-size: 20px;
+  color: #334155;
+  margin-right: 2px;
+  transition: color 300ms ease, text-shadow 300ms ease;
+}
+.gx-best-stars .gx-on,
+.gx-best-up .gx-best-stars .gx-rise {
+  color: #fbbf24;
+  text-shadow: 0 0 10px rgba(251, 191, 36, 0.6);
+}
+.gx-best-note {
+  font: 500 11px "JetBrains Mono", monospace;
+  color: #94a3b8;
+}
+.gx-best-up .gx-best-note {
+  color: #fcd34d;
+}
+.gx-db-stats {
+  flex: 1 1 400px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(92px, 1fr));
+  gap: 8px;
+  align-content: center;
+}
+.gx-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(51, 65, 85, 0.75);
+  background: rgba(2, 6, 23, 0.5);
+  min-width: 0;
+}
+.gx-stat-label {
+  font: 500 10px "JetBrains Mono", monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+.gx-stat-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gx-stat-sub {
+  display: block;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  margin-top: 1px;
+}
+.gx-stat-value {
+  font: 600 22px "JetBrains Mono", monospace;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gx-stat-unit {
+  font-size: 10.5px;
+  color: #94a3b8;
+  margin-left: 4px;
+  font-weight: 500;
+}
+.gx-tone-cyan {
+  color: #67e8f9;
+}
+.gx-tone-green {
+  color: #6ee7b7;
+}
+.gx-tone-violet {
+  color: #c4b5fd;
+}
+.gx-db-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 22px 16px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(103, 232, 249, 0.3) transparent;
+}
+.gx-db-misses-label {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #64748b;
+  margin-bottom: 8px;
+}
+.gx-db-practice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.gx-db-practice-mark {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 30px;
+  color: #c4b5fd;
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.35), rgba(2, 6, 23, 0.4));
+  border: 1px solid rgba(167, 139, 250, 0.5);
+}
+.gx-db-practice p {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+}
+
+/* Detour: one box per Run */
+.gx-db-detour {
+  display: flex;
+  gap: 18px;
+  align-items: stretch;
+}
+.gx-db-boxes-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gx-db-boxes {
+  display: flex;
+  gap: 7px;
+}
+.gx-box {
+  position: relative;
+  width: 50px;
+  height: 60px;
+  border-radius: 10px;
+  border: 1px dashed rgba(167, 139, 250, 0.35);
+  background: rgba(2, 6, 23, 0.5);
+  overflow: hidden;
+}
+.gx-box-done {
+  border-style: solid;
+  border-color: rgba(167, 139, 250, 0.45);
+}
+.gx-box-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: linear-gradient(to top, rgba(139, 92, 246, 0.55), rgba(139, 92, 246, 0.12));
+  transform-origin: 50% 100%;
+}
+.gx-box-this {
+  border: 2px solid #c4b5fd;
+  box-shadow: 0 0 18px rgba(167, 139, 250, 0.45);
+}
+.gx-box-this .gx-box-fill {
+  animation: gx-fill 900ms cubic-bezier(0.2, 0.8, 0.2, 1) 420ms both;
+  background: linear-gradient(to top, rgba(196, 181, 253, 0.75), rgba(167, 139, 250, 0.2));
+}
+.gx-box-pass {
+  border-color: #34d399;
+  box-shadow: 0 0 18px rgba(52, 211, 153, 0.45);
+}
+.gx-box-pass .gx-box-fill {
+  background: linear-gradient(to top, rgba(52, 211, 153, 0.7), rgba(52, 211, 153, 0.15));
+}
+@keyframes gx-fill {
+  from {
+    transform: scaleY(0);
+  }
+}
+.gx-box-pct {
+  position: absolute;
+  top: 7px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f5f3ff;
+}
+.gx-box-n {
+  position: absolute;
+  bottom: 4px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 9.5px;
+  color: rgba(226, 232, 240, 0.55);
+}
+.gx-db-nostars {
+  font-size: 11px;
+}
+.gx-db-pass {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  background: rgba(2, 44, 34, 0.35);
+}
+.gx-ba {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.gx-ba-row {
+  display: grid;
+  grid-template-columns: 44px 130px 38px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.gx-ba-track {
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(51, 65, 85, 0.7);
+  overflow: hidden;
+}
+.gx-ba-fill {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+}
+.gx-ba-before {
+  background: linear-gradient(90deg, #b45309, #fbbf24);
+}
+.gx-ba-after {
+  background: linear-gradient(90deg, #059669, #6ee7b7);
+  animation: gx-grow 900ms cubic-bezier(0.2, 0.8, 0.2, 1) 500ms both;
+  transform-origin: 0 50%;
+}
+@keyframes gx-grow {
+  from {
+    transform: scaleX(0.83);
+  }
+}
+.gx-bonus {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font: 700 13px "JetBrains Mono", monospace;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.45);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.25);
+}
+.gx-bonus span {
+  font-weight: 500;
+  font-size: 11px;
+  color: #fcd34d;
+}
+
+/* ---------- Things flying into the HUD ---------- */
+.gx-fly {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9;
+}
+.gx-flyer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  opacity: 0;
+  will-change: transform;
+  line-height: 1;
+}
+.gx-flyer-star {
+  font-size: 30px;
+  color: #fde68a;
+  text-shadow:
+    0 0 12px rgba(251, 191, 36, 0.95),
+    0 0 30px rgba(245, 158, 11, 0.7);
+}
+.gx-flyer-credit {
+  font-size: 18px;
+  color: #fcd34d;
+  text-shadow: 0 0 10px rgba(251, 191, 36, 0.9);
+}
+.gx-gauge-bar.gx-hit,
+.gx-cargo.gx-hit {
+  animation: gx-hit 480ms ease-out;
+}
+@keyframes gx-hit {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.9);
+    filter: brightness(1.8);
+  }
+  100% {
+    box-shadow: 0 0 0 10px rgba(251, 191, 36, 0);
+    filter: none;
+  }
+}
+
+/* ---------- HUD in part 2 ---------- */
+.gx-hud-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.gx-hud-btn.gx-hud-on {
+  color: #a5f3fc;
+  background: rgba(8, 47, 73, 0.7);
+  border-color: rgba(103, 232, 249, 0.45);
+  opacity: 1;
+}
