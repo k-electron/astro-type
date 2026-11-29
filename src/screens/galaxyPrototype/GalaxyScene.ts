@@ -6,8 +6,15 @@
  *
  * Layers, bottom to top: the star field and nebulae, the galaxy's haze, the
  * world (routes, orbits, stars, planets, the moon), the motion streaks, the
- * screen-space labels and reticle, the dim (for panels over the map), the
- * fixed chrome (black hole, Co-pilot portrait) and the fade.
+ * screen-space labels and reticle, the black hole at the galaxy's centre (its
+ * own layer, so the fall can swirl the map into it), the dim (for panels over
+ * the map), the warp (speed streaks, tunnel, flash), the fixed chrome (the
+ * Co-pilot portrait) and the fade.
+ *
+ * Second iteration: the route runs from the galaxy's outer swirl inwards; the
+ * black hole (Free Flight) is the galaxy's heart, shown and reachable at
+ * galaxy zoom only; a Run's speed (Multiplier, Overdrive) streams the stars
+ * and its Backdrop tints them; the jump drive blazes through hyperspace.
  *
  * Every camera move goes through `transitions`, so input is dropped while it
  * plays. Part 2 adds its transitions (Run, Debrief, Hangar, Analytics, Free
@@ -18,6 +25,7 @@ import {
   Application,
   type BLEND_MODES,
   Container,
+  GlobalResourceRegistry,
   Graphics,
   Sprite,
   Text,
@@ -35,7 +43,6 @@ import {
 } from './camera';
 import {
   armPoint,
-  GALAXY,
   GALAXY_BOUNDS,
   SECTORS,
   type Sector,
@@ -55,13 +62,19 @@ import {
   sectorStars,
   waypointOpen,
 } from './scenarios';
-import { StarField } from './starfield';
+import type { BackdropId } from '../../game/schemas';
+import { BACKDROPS } from '../backdrops';
+import { CentreHole } from './blackHole';
+import { sounds } from './sound';
+import { backdropLook, StarField } from './starfield';
 import {
-  accretionTexture,
   discTexture,
   galaxyTextures,
   glowTexture,
+  holeDiscTexture,
   holeTexture,
+  lensTexture,
+  streakTexture,
   holoFaceTexture,
   holoFrameTexture,
   lockTexture,
@@ -71,7 +84,6 @@ import {
   planetTexture,
   RING_LOOKS,
   reticleTexture,
-  rng,
   ringTexture,
   pulseTexture,
   spikesTexture,
@@ -80,6 +92,7 @@ import {
   trailTexture,
 } from './textures';
 import { FrameMeter, Transitions } from './transitions';
+import { Warp, WARP_OFF, type WarpControls } from './warp';
 
 export const HUD_H = 46;
 export const COPILOT_SIZE = 84;
@@ -153,6 +166,15 @@ export interface UiState {
   hidden?: number;
   starOverride: Record<number, number>;
   droppedKeys: number;
+  /** At galaxy zoom, the black hole at the centre is selected (not a system). */
+  hole: boolean;
+}
+
+/** Part 2: what a Run tells the map's space (its speed and Backdrop). */
+export interface RunFeed {
+  multiplier: number;
+  overdrive: boolean;
+  backdrop: BackdropId;
 }
 
 /** Part 2: what the scene asks of the journey (the places beyond the map). */
@@ -161,12 +183,32 @@ export interface SceneHooks {
   launch(n: number, mode: 'waypoint' | 'detour'): void;
   /** A chip asks to close the Debrief. */
   closeDebrief(): void;
-  /** The black hole was clicked. */
+  /** The black hole was clicked (or chosen) at galaxy zoom. */
   freeFlight(): void;
+  /** The Run playing now, if any: its speed and Backdrop (read each frame). */
+  runFeed(): RunFeed | null;
   /** A scenario was loaded (or the first one): the journey resets, then opens it. */
   scenarioLoaded(): void;
   /** Who owns the keys now: the map, the Debrief over it, or the place on top (`pass`). */
   keyMode(): 'map' | 'debrief' | 'pass';
+}
+
+/**
+ * PixiJS 8.23 keeps its pools (draw batches among them) global, one set for
+ * every renderer on the page, and destroying a renderer with its global
+ * resources (the Action Deck does, when its session is made again) destroys
+ * every batch the pools ever handed out: the map's in-use ones too. The map
+ * then throws on its next frame, every frame, and draws nothing. With two
+ * renderers living on one page, the prototype keeps the pools: a release
+ * only counts. (A finding for the spec: how the map and the deck share
+ * PixiJS.)
+ */
+let pixiReleases = 0;
+if (!(GlobalResourceRegistry as { kept?: boolean }).kept) {
+  (GlobalResourceRegistry as { kept?: boolean }).kept = true;
+  GlobalResourceRegistry.release = () => {
+    pixiReleases++;
+  };
 }
 
 const FONT_UI = 'Inter, ui-sans-serif, system-ui, sans-serif';
@@ -174,6 +216,8 @@ const FONT_UI = 'Inter, ui-sans-serif, system-ui, sans-serif';
 const GLIDE_MS = 430;
 /** Zooming between the galaxy and a star system: about a second with the card. */
 const ZOOM_MS = 820;
+/** The jump drive (a Sector opening): charge, hyperspace, burst out. */
+const JUMP_MS = 2500;
 const FONT_MONO = '"JetBrains Mono", ui-monospace, monospace';
 const LOCKED_TINT = 0x475569;
 
@@ -278,6 +322,12 @@ export class GalaxyScene {
   private readonly labelLayer = new Container();
   private readonly screenFx = new Container();
   private readonly dim = new Graphics();
+  /** The black hole at the galaxy's centre, above the map so the fall can swirl the map into it. */
+  private readonly holeLayer = new Container();
+  /** Speed streaks, the jump's tunnel and flash, above the dim. */
+  private warp!: Warp;
+  /** What the warp shows when a transition (the jump) drives it; null: a Run's speed does. */
+  private warpFx: WarpControls | null = null;
   private readonly chromeLayer = new Container();
   private readonly fade = new Graphics();
   /** Part 2: holds every map layer, so the fall into the black hole can swirl them as one. */
@@ -289,11 +339,23 @@ export class GalaxyScene {
   /** Part 2: the Co-pilot portrait's and black hole's alpha (they leave for the Run and the places). */
   chromeAlpha = 1;
   holeAlpha = 1;
+  /** A Run's space: 0 the map's own, 1 the Run's (its Backdrop, its speed). The journey eases it. */
+  runSky = 0;
+  /** The whole map's alpha (out of the black hole into a Free Flight Run, the stars rise out of the dark). */
+  mapAlpha = 1;
+  /** A Run's speed now, eased: forward travel (log-zoom a second) and warp streaks (0..1). */
+  private runSpeed = 0;
+  private runWarp = 0;
+  /** Debug: force the Run's Multiplier, Overdrive or Backdrop (null follows the real Run). */
+  private forced: {
+    multiplier: number | null;
+    overdrive: boolean | null;
+    backdrop: BackdropId | null;
+  } = { multiplier: null, overdrive: null, backdrop: null };
   /** Part 2: a slow drift forward while a Run plays behind the deck (0 = none). */
   drift = 0;
   /** Part 2: the moon leaving its Waypoint (0..1). */
   private moonLeave = 0;
-  private holeSpin = 0;
   hooks: SceneHooks | null = null;
   private galaxyRoute = new Graphics();
   private haze!: Sprite;
@@ -327,18 +389,8 @@ export class GalaxyScene {
     wy: number;
   }[] = [];
 
-  // Chrome
-  private blackHole!: {
-    root: Container;
-    discA: Sprite;
-    discB: Sprite;
-    glow: Sprite;
-    ring: Sprite;
-    particles: { s: Sprite; r: number; a: number }[];
-    label: Text;
-    hover: number;
-    pulse: number;
-  };
+  // The black hole at the centre, and the chrome
+  private hole!: CentreHole;
   private copilot!: {
     root: Container;
     frame: Sprite;
@@ -381,6 +433,14 @@ export class GalaxyScene {
   ) {
     this.chrome = opts.chrome;
     this.ui = this.freshUi(scenario);
+    // For recording: `?overdrive=1` holds every Run in Overdrive, `?multiplier=3`
+    // holds its Multiplier, `?backdrop=NEBULA` gives its space that Backdrop.
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('overdrive') === '1') this.forced.overdrive = true;
+    const m = Number(q.get('multiplier'));
+    if (m >= 1 && m <= 4) this.forced.multiplier = m;
+    const b = q.get('backdrop');
+    if (b && b in BACKDROPS) this.forced.backdrop = b as BackdropId;
     void this.start();
   }
 
@@ -429,6 +489,7 @@ export class GalaxyScene {
       hidden,
       starOverride,
       droppedKeys: 0,
+      hole: false,
     };
     ui.gauge = this.gaugeFor(ui);
     return ui;
@@ -543,9 +604,10 @@ export class GalaxyScene {
       spikes: spikesTexture(),
       moon: moonTexture(),
       trail: trailTexture(),
-      accA: accretionTexture(3, '#f9a8d4', '#8b5cf6'),
-      accB: accretionTexture(4, '#fde68a', '#22d3ee'),
       hole: holeTexture(),
+      holeDisc: holeDiscTexture(),
+      lens: lensTexture(),
+      streak: streakTexture(),
       reticle: reticleTexture(),
       pip: starPipTexture(),
       lock: lockTexture(),
@@ -599,6 +661,11 @@ export class GalaxyScene {
 
     this.buildBlackHole();
     this.buildCopilot();
+    this.warp = new Warp({
+      streak: this.tex.streak,
+      ring: this.tex.pulse,
+      glow: this.tex.glow,
+    });
 
     this.mapRoot.addChild(
       this.stars.back,
@@ -608,66 +675,39 @@ export class GalaxyScene {
       this.screenFx,
       this.labelLayer,
     );
-    app.stage.addChild(this.mapRoot, this.dim, this.chromeLayer, this.fade);
+    app.stage.addChild(
+      this.mapRoot,
+      this.holeLayer,
+      this.dim,
+      this.warp.root,
+      this.chromeLayer,
+      this.fade,
+    );
   }
 
+  /** The black hole at the galaxy's centre: Free Flight, always open. Its label sits with the galaxy's labels. */
   private buildBlackHole(): void {
-    const root = new Container();
-    const glow = new Sprite(this.tex.glow);
-    glow.anchor.set(0.5);
-    glow.tint = 0x8b5cf6;
-    glow.blendMode = 'add' as BLEND_MODES;
-    glow.scale.set(130 / 64);
-    glow.alpha = 0.55;
-    const discA = new Sprite(this.tex.accA);
-    discA.anchor.set(0.5);
-    discA.scale.set(50 / 256);
-    discA.blendMode = 'add' as BLEND_MODES;
-    const discB = new Sprite(this.tex.accB);
-    discB.anchor.set(0.5);
-    discB.scale.set(38 / 256);
-    discB.blendMode = 'add' as BLEND_MODES;
-    discB.alpha = 0.8;
-    const hole = new Sprite(this.tex.hole);
-    hole.anchor.set(0.5);
-    hole.scale.set(15 / 64);
-    const ring = new Sprite(this.tex.ring);
-    ring.anchor.set(0.5);
-    ring.scale.set(13.5 / 60);
-    ring.tint = 0xfde68a;
-    ring.blendMode = 'add' as BLEND_MODES;
-    const particles: { s: Sprite; r: number; a: number }[] = [];
-    const r = rng(5);
-    root.addChild(glow, discA, discB);
-    for (let i = 0; i < 22; i++) {
-      const s = new Sprite(this.tex.glow);
-      s.anchor.set(0.5);
-      s.tint = [0xf9a8d4, 0xc4b5fd, 0xa5f3fc, 0xfde68a][i % 4];
-      s.blendMode = 'add' as BLEND_MODES;
-      particles.push({ s, r: 14 + r() * 46, a: r() * Math.PI * 2 });
-      root.addChild(s);
-    }
-    root.addChild(hole, ring);
-    const label = text('FREE FLIGHT', 9.5, '500', '#c4b5fd', this.dpr, {
+    const name = text('FREE FLIGHT', 11, '600', '#e9d5ff', this.dpr, {
       fontFamily: FONT_MONO,
       letterSpacing: 1.5,
     });
-    label.anchor.set(0.5, 1);
-    label.alpha = 0.75;
-    root.addChild(label);
-    label.position.set(0, -46);
-    this.blackHole = {
-      root,
-      discA,
-      discB,
-      glow,
-      ring,
-      particles,
-      label,
-      hover: 0,
-      pulse: 0,
-    };
-    this.chromeLayer.addChild(root);
+    const sub = text('always open', 10.5, '500', '#c4b5fd', this.dpr, {
+      fontFamily: FONT_MONO,
+    });
+    const hint = text('fall in ▸', 10.5, '600', '#67e8f9', this.dpr, {
+      fontFamily: FONT_MONO,
+      letterSpacing: 0.5,
+    });
+    this.hole = new CentreHole(
+      {
+        disc: this.tex.holeDisc,
+        lens: this.tex.lens,
+        shadow: this.tex.hole,
+        glow: this.tex.glow,
+      },
+      { name, sub, hint },
+    );
+    this.holeLayer.addChild(this.hole.root);
   }
 
   private buildCopilot(): void {
@@ -709,6 +749,8 @@ export class GalaxyScene {
 
   /** Everything that depends on the Profile: rebuilt on a new scenario. */
   private buildContent(): void {
+    // The black hole's label outlives a new scenario.
+    this.labelLayer.removeChild(this.hole.label);
     for (const layer of [
       this.routeLayer,
       this.orbitLayer,
@@ -873,6 +915,7 @@ export class GalaxyScene {
     this.buildMoon();
     for (const f of this.ui.profile.fixed)
       this.buildBadge(waypoint(f.waypoint), f.label);
+    this.labelLayer.addChild(this.hole.label);
   }
 
   /** The route between systems, along the arm: lit where the next system is open. */
@@ -1112,7 +1155,7 @@ export class GalaxyScene {
   viewCentre(): { x: number; y: number } {
     return { x: this.W * 0.47, y: HUD_H + (this.H - HUD_H) * 0.46 };
   }
-  /** The galaxy fits between the HUD and the bottom row (Co-pilot, switcher, black hole). */
+  /** The galaxy fits between the HUD and the bottom row (the Co-pilot, the switcher). */
   private galaxyBox(): { top: number; bottom: number } {
     return { top: HUD_H + 16, bottom: this.H - (this.chrome ? 104 : 70) };
   }
@@ -1167,8 +1210,8 @@ export class GalaxyScene {
    * Frame Waypoint `n`'s star system: the Waypoint sits left of centre and a
    * little low, and the scale is the largest that keeps its neighbours and
    * the sun in the clear area: under the HUD, above the bottom row, off the
-   * Co-pilot's bubble, the black hole and the card (or, behind a Debrief,
-   * left of the panel). If nothing fits, the sun, then the neighbours, are
+   * Co-pilot's bubble and the card (or, behind a Debrief, left of the
+   * panel). The black hole is at the galaxy's centre, not in a corner. If nothing fits, the sun, then the neighbours, are
    * let go.
    */
   private frameView(
@@ -1190,7 +1233,6 @@ export class GalaxyScene {
     const right =
       mode === 'debrief' ? debriefBox(W, this.chrome).left - 18 : W - 14;
     const area: Box = { x0: 14, y0: top, x1: right, y1: bottom };
-    const hole: Box = { x0: W - 118, y0: H - 124, x1: W, y1: H };
     const moon = this.ui.profile.detour?.waypoint === n;
     const near = (k: number) =>
       list.filter((x) => x !== w && Math.abs(x.index - w.index) <= k);
@@ -1225,8 +1267,7 @@ export class GalaxyScene {
         x1: P.x + Math.max(r, 44),
         y1: P.y + r + 34,
       };
-      if (!inside(self, area) || overlaps(self, bub) || overlaps(self, hole))
-        return false;
+      if (!inside(self, area) || overlaps(self, bub)) return false;
       let card: Box | null = null;
       if (mode === 'map') {
         const gap = Math.max(r * 1.75, 26) + 22;
@@ -1248,8 +1289,7 @@ export class GalaxyScene {
         const b: Box = p.sun
           ? { x0: qx - rr, y0: qy - rr, x1: qx + rr, y1: qy + rr }
           : { x0: qx - 42, y0: qy - rr - 4, x1: qx + 42, y1: qy + rr + 32 };
-        if (!inside(b, area) || overlaps(b, bub) || overlaps(b, hole))
-          return false;
+        if (!inside(b, area) || overlaps(b, bub)) return false;
         if (card && overlaps(b, card)) return false;
       }
       return true;
@@ -1336,8 +1376,9 @@ export class GalaxyScene {
     hang: number;
     reach: number;
   } | null = null;
+  /** The galaxy view, leaning a little toward the selected system (or the black hole at the centre, `-1`). */
   galaxyView(sector: number): Camera {
-    const s = SECTORS[sector];
+    const s = sector < 0 ? { x: 0, y: 0 } : SECTORS[sector];
     const k = 0.12;
     const vc = this.viewCentre();
     // Keep the galaxy centred in the window, leaning a little toward the selected system.
@@ -1386,6 +1427,14 @@ export class GalaxyScene {
       const p = this.toScreen(w.x, w.y);
       return { ...p, r: w.radius * this.camera.s, zoom: 'system' };
     }
+    if (this.ui.hole) {
+      const p = this.toScreen(0, 0);
+      return {
+        ...p,
+        r: this.hole.hitRadius(this.camera.s) * 0.62,
+        zoom: 'galaxy',
+      };
+    }
     const s = SECTORS[this.ui.sector];
     const p = this.toScreen(s.x, s.y);
     return { ...p, r: 26, zoom: 'galaxy' };
@@ -1398,7 +1447,7 @@ export class GalaxyScene {
     this.dim.clear().rect(0, 0, this.W, this.H).fill({ color: 0x020617 });
     this.dim.alpha = this.dimAlpha;
     this.fade.clear().rect(0, 0, this.W, this.H).fill({ color: 0x000000 });
-    this.blackHole.root.position.set(this.W - 58, this.H - 58);
+    this.warp.resize(this.W, this.H);
     const b = copilotBottom(this.chrome);
     this.copilot.root.position.set(
       COPILOT_LEFT + COPILOT_SIZE / 2,
@@ -1417,7 +1466,7 @@ export class GalaxyScene {
       this.camera =
         this.ui.zoom === 'system'
           ? this.systemView(this.ui.waypoint)
-          : this.galaxyView(this.ui.sector);
+          : this.galaxyView(this.ui.hole ? -1 : this.ui.sector);
       this.prevCamera = copyCamera(this.camera);
     }
   };
@@ -1460,9 +1509,11 @@ export class GalaxyScene {
     const W = this.W;
     const H = this.H;
     const u = this.zoomMix();
-    const galS = this.galaxyScale();
 
-    this.stars.update(cam, this.prevCamera, vc, W, H, dt);
+    // A Run's space: its Backdrop's look, and its speed streaming the stars.
+    const flow = this.runSpace(dt);
+    this.stars.update(cam, this.prevCamera, vc, W, H, dt, flow);
+    this.warp.update(this.warpFx ?? this.runWarpControls(), dt, vc.x, vc.y);
 
     // World and galaxy transforms.
     for (const layer of [this.world, this.galaxyLayer]) {
@@ -1641,7 +1692,8 @@ export class GalaxyScene {
     // Reticle: follows the selection on screen, softly.
     const a = this.anchor();
     const rs = this.reticleState;
-    const target = a.zoom === 'system' ? Math.max(24, a.r * 1.75) : 30;
+    const target =
+      a.zoom === 'system' ? Math.max(24, a.r * 1.75) : this.ui.hole ? a.r : 30;
     const f = 1 - Math.exp(-dt / 70);
     rs.x += (a.x - rs.x) * f;
     rs.y += (a.y - rs.y) * f;
@@ -1654,30 +1706,6 @@ export class GalaxyScene {
     this.reticleGlow.position.set(rs.x, rs.y);
     this.reticleGlow.scale.set((rs.r * 1.6) / 64);
     this.reticleGlow.alpha = rs.a * 0.18;
-
-    // Black hole.
-    const bh = this.blackHole;
-    bh.discA.rotation = t * 0.8;
-    bh.discB.rotation = t * 1.7;
-    bh.pulse = Math.max(0, bh.pulse - dt / 500);
-    const bhs =
-      1 +
-      0.12 * bh.hover +
-      0.35 * Math.sin(Math.PI * (1 - bh.pulse)) * (bh.pulse > 0 ? 1 : 0);
-    bh.root.scale.set(bhs);
-    bh.glow.alpha = 0.5 + 0.12 * Math.sin(t * 1.3) + 0.3 * bh.hover;
-    bh.label.alpha = 0.6 + 0.4 * bh.hover;
-    for (const p of bh.particles) {
-      p.a += (dt / 1000) * (60 / p.r ** 1.25) * 2.4;
-      p.r -= (dt / 1000) * (6 + 220 / p.r);
-      if (p.r < 11) {
-        p.r = 46 + (p.a % 1) * 12;
-      }
-      p.s.position.set(Math.cos(p.a) * p.r, Math.sin(p.a) * p.r * 0.9);
-      const k = clamp01((p.r - 11) / 12);
-      p.s.alpha = k * clamp01((60 - p.r) / 14) * 0.95;
-      p.s.scale.set(((2.2 + (1 - k) * 1.5) / 64) * 4);
-    }
 
     // Co-pilot portrait: a hologram that flickers, blinks and speaks.
     const cp = this.copilot;
@@ -1703,58 +1731,103 @@ export class GalaxyScene {
     this.screenFx.alpha = keep;
     this.world.visible = keep > 0.003;
     this.galaxyLayer.visible = keep > 0.003;
-    // Part 2: the fall into the black hole swirls the whole map into it.
+    // Part 2: the fall into the black hole at the centre swirls the whole
+    // map into it as it drifts to the middle of the view and swells over it.
     const k = this.fall;
-    const hx = this.W - 58;
-    const hy = this.H - 58;
+    const rest = this.toScreen(0, 0);
+    let hx = rest.x;
+    let hy = rest.y;
     if (k > 0) {
-      // Phase one: the map swirls into the hole as it drifts to the centre
-      // and grows; phase two: its black core swells over the whole view,
-      // the disc and its glow fading before they get coarse.
       const into = k ** 1.35;
       const c = smoothstep(0.05, 0.7, k);
-      const px = hx + (this.W / 2 - hx) * c;
-      const py = hy + (this.H / 2 - hy) * c;
-      this.mapRoot.pivot.set(hx, hy);
-      this.mapRoot.position.set(px, py);
+      hx = rest.x + (this.W / 2 - rest.x) * c;
+      hy = rest.y + (this.H * 0.55 - rest.y) * c;
+      this.mapRoot.pivot.set(rest.x, rest.y);
+      this.mapRoot.position.set(hx, hy);
       this.mapRoot.rotation = into * 2.6;
       this.mapRoot.scale.set(Math.max(0.02, 1 - 0.98 * into));
-      this.mapRoot.alpha = 1 - smoothstep(0.5, 0.85, k);
-      bh.root.position.set(px, py);
-      bh.root.scale.set(
-        bhs *
-          (1 + 3 * smoothstep(0, 0.55, k) + 75 * smoothstep(0.45, 1, k) ** 2),
-      );
-      this.holeSpin += k * k * (dt / 1000) * 14;
-      bh.discA.rotation += this.holeSpin;
-      bh.discB.rotation += this.holeSpin * 1.4;
-      // The disc fades late, as the swirl inside the hole takes over.
-      const disc = 1 - smoothstep(0.55, 0.9, k);
-      bh.discA.alpha = Math.min(1, 1 + 0.6 * smoothstep(0, 0.4, k)) * disc;
-      bh.discB.alpha = 0.8 * disc;
-      bh.ring.alpha = 1 - smoothstep(0.55, 0.8, k);
-      bh.glow.alpha *= 1 - smoothstep(0.35, 0.6, k);
-      bh.label.alpha *= 1 - smoothstep(0, 0.2, k);
-      for (const p of bh.particles) p.s.alpha *= 1 - smoothstep(0.3, 0.55, k);
+      this.mapRoot.alpha = (1 - smoothstep(0.5, 0.85, k)) * this.mapAlpha;
     } else {
       this.mapRoot.pivot.set(0, 0);
       this.mapRoot.position.set(0, 0);
       this.mapRoot.rotation = 0;
       this.mapRoot.scale.set(1);
-      this.mapRoot.alpha = 1;
-      bh.root.position.set(hx, hy);
-      bh.discA.alpha = 1;
-      bh.discB.alpha = 0.8;
-      bh.ring.alpha = 1;
+      this.mapRoot.alpha = this.mapAlpha;
     }
-    bh.root.alpha = this.holeAlpha;
-    bh.root.visible = this.holeAlpha > 0.003;
+    this.mapRoot.visible = this.mapRoot.alpha > 0.002;
+    // Shown at galaxy zoom only: gone by the time a star system fills the view.
+    const holeShown =
+      this.holeAlpha *
+      (k > 0 ? 1 : 1 - smoothstep(0.3, 0.62, u)) *
+      (1 - this.diveFade);
+    const onScreen = hx > -400 && hx < W + 400 && hy > -400 && hy < H + 400;
+    this.hole.update({
+      t,
+      dt,
+      x: hx,
+      y: hy,
+      s: cam.s,
+      fall: k,
+      alpha: onScreen || k > 0 ? holeShown : 0,
+      labelAlpha: (1 - smoothstep(0.22, 0.55, u)) * (1 - this.diveFade),
+      selected: this.ui.zoom === 'galaxy' && this.ui.hole && this.ui.cardShown,
+    });
     cp.root.alpha = this.chromeAlpha * (1 - smoothstep(0, 0.3, k));
     cp.root.visible = cp.root.alpha > 0.003;
 
     this.dim.alpha = this.dimAlpha;
     this.fade.alpha = this.fadeAlpha;
     this.fade.visible = this.fadeAlpha > 0.001;
+  }
+
+  /**
+   * A Run's space this frame: its Backdrop blends in with `runSky`, and its
+   * speed eases toward what the Run asks (the stars drift faster as the
+   * Multiplier climbs, and stream in Overdrive), easing back when it ends.
+   * Returns the forward travel this frame (log-zoom units) for the stars.
+   */
+  private runSpace(dt: number): number {
+    const feed = this.runSky > 0 ? (this.hooks?.runFeed() ?? null) : null;
+    const f = this.forced;
+    const backdrop = f.backdrop ?? feed?.backdrop ?? 'STARFIELD';
+    this.stars.setLook(backdropLook(backdrop), this.runSky);
+    let speed = 0;
+    let warp = 0;
+    if (feed) {
+      const m = f.multiplier ?? feed.multiplier;
+      const od = f.overdrive ?? feed.overdrive;
+      // As today's game has it: x1 drifts, x2 quicker, x3 and x4 begin to
+      // streak, Overdrive streams.
+      speed = od ? 2.1 : 0.16 + (m - 1) * 0.2;
+      warp = od ? 1 : m >= 4 ? 0.42 : m >= 3 ? 0.24 : 0;
+    }
+    // Speeding up is quick, slowing down is a glide.
+    const up = (target: number, now: number) =>
+      now + (target - now) * (1 - Math.exp(-dt / (target > now ? 260 : 700)));
+    this.runSpeed = up(speed, this.runSpeed);
+    this.runWarp = up(warp, this.runWarp);
+    return (this.runSpeed * this.runSky * dt) / 1000;
+  }
+
+  /** The warp a Run's speed shows: streaks only, from the Multiplier's x3 up. */
+  private runWarpControls(): WarpControls {
+    const w = this.runWarp * this.runSky;
+    if (w < 0.004) return WARP_OFF;
+    return {
+      ...WARP_OFF,
+      streaks: Math.min(1, w * 0.85),
+      speed: 0.35 + 1.5 * w,
+      tint: 0x67e8f9,
+    };
+  }
+
+  /** The Run's speed as the stars show it now (for the recorder). */
+  runSpeedNow(): { speed: number; warp: number; sky: number } {
+    return {
+      speed: Math.round(this.runSpeed * 100) / 100,
+      warp: Math.round(this.runWarp * 100) / 100,
+      sky: Math.round(this.runSky * 100) / 100,
+    };
   }
 
   /**
@@ -1850,13 +1923,19 @@ export class GalaxyScene {
     extra.destroy({ children: true });
   }
 
-  /** The opening: from the stars, the ship flies itself from the galaxy to the next thing to do. About 2 s, unskippable. */
+  /**
+   * The opening: from the stars, the ship flies itself from the galaxy to the
+   * next thing to do. About 2 s, unskippable. It comes in from outside the
+   * galaxy, over the side the next thing to do is on, so a new player
+   * arrives on the outer swirl, where the route begins.
+   */
   async opening(): Promise<void> {
     const ui = this.ui;
+    const sys = SECTORS[waypoint(ui.profile.current).sector];
     const start = this.galaxyView(ui.sector);
-    start.x = GALAXY_BOUNDS.cx;
-    start.y = GALAXY_BOUNDS.cy;
-    start.s = this.galaxyScale() * 0.8;
+    start.x = GALAXY_BOUNDS.cx + (sys.x - GALAXY_BOUNDS.cx) * 0.3;
+    start.y = GALAXY_BOUNDS.cy + (sys.y - GALAXY_BOUNDS.cy) * 0.3;
+    start.s = this.galaxyScale() * 0.72;
     this.camera = start;
     this.prevCamera = copyCamera(start);
     // The stars show from the first frame, the galaxy rising out of them.
@@ -1901,22 +1980,17 @@ export class GalaxyScene {
       this.refreshWaypointLabel(wv);
     }
     this.set({ gauge: { ...this.gaugeFor(this.ui), charged: true } });
-    if (!(await this.transitions.hold('gate-charge', 800)) || !alive()) return;
-    // The flight. The bubble and the card go as the ship pulls away; the new
-    // system lights up as the ship approaches.
+    if (!(await this.transitions.hold('gate-charge', 250)) || !alive()) return;
+    // The jump. The bubble and the card go as the drive charges; the new
+    // system lights up as the ship bursts out next to it.
     this.set({ copilot: null, cardShown: false });
     const target = SECTORS[ev.sector].waypoints[0].n;
-    const to = this.systemView(target, ev.arrival);
-    let lit = false;
-    const from = copyCamera(this.camera);
-    const path = jumpPath(from, to, this.jumpScale());
-    const ok = await this.transitions.tween('sector-flight', 1700, (t) => {
-      this.camera = path(t);
-      if (!lit && t > 0.42) {
-        lit = true;
-        this.reveal(ev.sector);
-      }
-    });
+    const ok = await this.hyperJump(
+      'sector-flight',
+      this.systemView(target, ev.arrival),
+      ev.sector,
+      () => this.reveal(ev.sector),
+    );
     if (!ok || !alive()) return;
     this.set({
       zoom: 'system',
@@ -1927,6 +2001,150 @@ export class GalaxyScene {
     });
     this.say(ev.arrival);
     await this.transitions.hold('panel-in', 150);
+  }
+
+  /**
+   * The jump drive, the big moment of a Sector opening (~2.5 s, one tween,
+   * unskippable): the ship charges (it settles back and shudders, light
+   * converging on the drive), blazes through a super zoom into hyperspace
+   * (star streaks, tunnel rings rushing out, the world falling away behind),
+   * a white flash, and bursts out at the new system, pulling back to reveal
+   * it as it lights up (`arrive`). The camera crosses the galaxy inside the
+   * tunnel, the stars held still behind it, so nothing cuts.
+   */
+  private hyperJump(
+    name: string,
+    to: Camera,
+    sector: number,
+    arrive?: () => void,
+  ): Promise<boolean> {
+    const from = copyCamera(this.camera);
+    const tint = SECTORS[sector].color;
+    const CHARGE = 0.24;
+    const BURST = 0.58;
+    // The super zoom in, and the zoom out from the same depth at the other end.
+    const zIn = 5.5;
+    const back = 0.9;
+    const zOut = zIn + Math.log((back * from.s) / to.s);
+    let arrived = false;
+    let boomed = false;
+    sounds.charge(JUMP_MS * CHARGE);
+    const shake = (amp: number, t: number) => ({
+      x: (Math.sin(t * 0.091) + Math.sin(t * 0.053 + 1)) * amp,
+      y: (Math.sin(t * 0.077 + 2) + Math.sin(t * 0.041)) * amp,
+    });
+    return this.transitions
+      .tween(name, JUMP_MS, (t) => {
+        const ms = t * JUMP_MS;
+        if (t < CHARGE) {
+          // Charge: the ship settles back and shudders; light converges on the drive.
+          const p = t / CHARGE;
+          const e = ease.outCubic(p);
+          const s = from.s * (1 - (1 - back) * e);
+          const sh = shake(2.2 * p * p, ms);
+          this.camera = { x: from.x + sh.x / s, y: from.y + sh.y / s, s };
+          this.diveFade = 0;
+          this.warpFx = {
+            streaks: 0.75 * smoothstep(0.1, 0.8, p),
+            speed: -0.5 - 0.6 * p,
+            rings: 0,
+            glow: 0.85 * ease.inCubic(p),
+            flash: 0,
+            tint,
+          };
+        } else if (t < BURST) {
+          // Hyperspace: the super zoom, the world falling away, the tunnel.
+          const p = (t - CHARGE) / (BURST - CHARGE);
+          if (!boomed && p > 0.02) {
+            boomed = true;
+            sounds.whoosh(JUMP_MS * (BURST - CHARGE) * 1.1, 'in', 0.8);
+          }
+          const s = from.s * back * Math.exp(zIn * ease.inCubic(p));
+          // Across the galaxy once the world has gone, the stars held still.
+          const c = smoothstep(0.6, 0.97, p);
+          this.stars.panHold = smoothstep(0.5, 0.6, p);
+          this.camera = {
+            x: from.x + (to.x - from.x) * c,
+            y: from.y + (to.y - from.y) * c,
+            s,
+          };
+          this.diveFade = smoothstep(0.12, 0.55, p);
+          this.warpFx = {
+            streaks: 0.75 + 0.25 * p,
+            speed: 0.5 + 3.4 * ease.inCubic(p),
+            rings: 7 * smoothstep(0.05, 0.35, p),
+            glow: 0.85 - 0.45 * p,
+            flash: 0.85 * smoothstep(0.86, 1, p),
+            tint,
+          };
+        } else {
+          // Out: the flash fades, the ship pulls back and the new system lights up.
+          const p = (t - BURST) / (1 - BURST);
+          if (boomed) {
+            boomed = false;
+            sounds.boom();
+            sounds.whoosh(JUMP_MS * (1 - BURST), 'out', 0.7);
+          }
+          if (!arrived && p > 0.12) {
+            arrived = true;
+            arrive?.();
+          }
+          this.stars.panHold = 1 - smoothstep(0, 0.1, p);
+          const s = to.s * Math.exp(zOut * (1 - ease.outCubic(p)));
+          this.camera = { x: to.x, y: to.y, s };
+          this.diveFade = 1 - smoothstep(0.04, 0.42, p);
+          const out = 1 - smoothstep(0, 0.4, p);
+          this.warpFx = {
+            streaks: out,
+            speed: 3.9 * out,
+            rings: 0,
+            glow: 0.5 * (1 - smoothstep(0, 0.5, p)),
+            flash: 0.85 * (1 - smoothstep(0, 0.2, p)),
+            tint,
+          };
+        }
+      })
+      .then((ok) => {
+        this.warpFx = null;
+        this.stars.panHold = 0;
+        this.diveFade = 0;
+        if (ok) this.camera = copyCamera(to);
+        return ok;
+      });
+  }
+
+  /** Debug: the jump drive on demand, to `sector`'s first Waypoint. */
+  private jumpTo(sector?: number): boolean {
+    if (this.transitions.busy || this.hooks?.keyMode() === 'pass') return false;
+    const here =
+      this.ui.zoom === 'system'
+        ? waypoint(this.ui.waypoint).sector
+        : this.ui.sector;
+    const to =
+      sector ?? (here + 1 < SECTORS.length ? here + 1 : Math.max(0, here - 1));
+    if (to < 0 || to >= SECTORS.length) return false;
+    const n = SECTORS[to].waypoints[0].n;
+    void this.transitions.sequence('jump', async (alive) => {
+      this.set({ cardShown: false });
+      this.say(null);
+      const ok = await this.hyperJump(
+        'jump-drive',
+        this.systemView(n),
+        to,
+        () =>
+          this.pulseAt(SECTORS[to].x, SECTORS[to].y, SECTORS[to].color, 700),
+      );
+      if (!ok || !alive()) return;
+      this.set({
+        zoom: 'system',
+        sector: to,
+        waypoint: n,
+        hole: false,
+        cardShown: true,
+      });
+      await this.transitions.hold('panel-in', 150);
+    });
+    return true;
   }
 
   /** A hidden Sector opens: its star and first Waypoint light up with a pulse. */
@@ -2022,6 +2240,7 @@ export class GalaxyScene {
         sector: w.sector,
         waypoint: n,
         cardShown: true,
+        hole: false,
       });
       await this.transitions.hold('panel-in', name === 'glide' ? 70 : 120);
     });
@@ -2046,6 +2265,8 @@ export class GalaxyScene {
 
   zoomIn(): boolean {
     if (this.transitions.busy || this.ui.zoom !== 'galaxy') return false;
+    // Zooming in on the black hole is the fall into it.
+    if (this.ui.hole) return this.freeFlight();
     void this.goTo(
       focusWaypoint(this.shownProfile(), this.ui.sector, this.ui.hidden),
     );
@@ -2063,21 +2284,31 @@ export class GalaxyScene {
         1.2,
       );
       if (!ok || !alive()) return;
-      this.set({ zoom: 'galaxy', cardShown: true });
+      this.set({ zoom: 'galaxy', cardShown: true, hole: false });
       await this.transitions.hold('panel-in', 120);
     });
     return true;
   }
 
+  /**
+   * Select a star system at galaxy zoom, or the black hole at the centre
+   * (`SECTORS.length`: one step further in than the innermost system).
+   */
   selectSystem(i: number): boolean {
     if (this.transitions.busy || this.ui.zoom !== 'galaxy') return false;
-    if (i < 0 || i >= SECTORS.length) return false;
-    if (i === this.ui.sector) return true;
+    if (i < 0 || i > SECTORS.length) return false;
+    const hole = i === SECTORS.length;
+    if (hole ? this.ui.hole : !this.ui.hole && i === this.ui.sector)
+      return true;
     void this.transitions.sequence('glide-galaxy', async (alive) => {
-      this.set({ cardShown: false, sector: i });
+      this.set(
+        hole
+          ? { cardShown: false, hole: true }
+          : { cardShown: false, hole: false, sector: i },
+      );
       const ok = await this.fly(
         'glide-galaxy-move',
-        this.galaxyView(i),
+        this.galaxyView(hole ? -1 : i),
         GLIDE_MS,
         1.0,
         ease.inOutSine,
@@ -2100,7 +2331,9 @@ export class GalaxyScene {
   /** Arrow keys: the next or previous Waypoint in this system, or system in the galaxy. */
   move(dir: 1 | -1): boolean {
     if (this.ui.zoom === 'galaxy')
-      return this.selectSystem(this.ui.sector + dir);
+      return this.selectSystem(
+        (this.ui.hole ? SECTORS.length : this.ui.sector) + dir,
+      );
     const w = waypoint(this.ui.waypoint);
     const list = SECTORS[w.sector].waypoints;
     const next = list[w.index + dir];
@@ -2191,15 +2424,11 @@ export class GalaxyScene {
     });
   }
 
+  /** The fall into the black hole: from galaxy zoom only (from a system, Esc out first). */
   freeFlight(): boolean {
-    if (this.transitions.busy) return false;
-    if (this.hooks) {
-      this.hooks.freeFlight();
-      return true;
-    }
-    this.blackHole.pulse = 1;
-    this.toast('Free Flight: the fall into the black hole comes in part 2');
-    void this.transitions.hold('black-hole-pulse', 500);
+    if (this.transitions.busy || this.ui.zoom !== 'galaxy') return false;
+    if (!this.ui.hole) this.set({ hole: true });
+    this.hooks?.freeFlight();
     return true;
   }
 
@@ -2261,9 +2490,9 @@ export class GalaxyScene {
     return { ...p, r: w.radius * this.camera.s };
   }
 
-  /** The black hole's centre on screen (fixed in the corner). */
+  /** The black hole's centre on screen (the galaxy's centre). */
   blackHoleScreen(): { x: number; y: number } {
-    return { x: this.W - 58, y: this.H - 58 };
+    return this.toScreen(0, 0);
   }
 
   /** One more Star shows in the fuel gauge (a Star flying in has landed). */
@@ -2359,7 +2588,7 @@ export class GalaxyScene {
 
   /** The black hole pulses (it was clicked). */
   pulseHole(): void {
-    this.blackHole.pulse = 1;
+    this.hole.pulse = 1;
   }
 
   /** A transition the journey names, on the shared runner (its lock, its stats). */
@@ -2401,6 +2630,10 @@ export class GalaxyScene {
     this.fall = 0;
     this.chromeAlpha = 1;
     this.holeAlpha = 1;
+    this.mapAlpha = 1;
+    this.runSky = 0;
+    this.warpFx = null;
+    this.stars.panHold = 0;
     this.drift = 0;
     this.dimAlpha = 0;
     this.moonLeave = 0;
@@ -2501,8 +2734,6 @@ export class GalaxyScene {
     | { kind: 'system'; i: number }
     | { kind: 'blackhole' }
     | null {
-    const bh = this.blackHole.root.position;
-    if (Math.hypot(x - bh.x, y - bh.y) < 40) return { kind: 'blackhole' };
     if (this.ui.zoom === 'system') {
       let best: { n: number; d: number } | null = null;
       for (const w of WAYPOINTS) {
@@ -2513,6 +2744,12 @@ export class GalaxyScene {
       }
       return best ? { kind: 'waypoint', n: best.n } : null;
     }
+    // The black hole at the centre: galaxy zoom only.
+    const c = this.toScreen(0, 0);
+    if (
+      Math.hypot(x - c.x, (y - c.y) / 0.75) < this.hole.hitRadius(this.camera.s)
+    )
+      return { kind: 'blackhole' };
     let best: { i: number; d: number } | null = null;
     for (const s of SECTORS) {
       const p = this.toScreen(s.x, s.y);
@@ -2560,7 +2797,7 @@ export class GalaxyScene {
     }
     if (e.target !== this.canvas) return;
     const hit = this.hitTest(e.clientX, e.clientY);
-    this.blackHole.hover = hit?.kind === 'blackhole' ? 1 : 0;
+    this.hole.hoverTarget = hit?.kind === 'blackhole' ? 1 : 0;
     this.canvas.style.cursor = hit ? 'pointer' : 'grab';
   };
 
@@ -2578,7 +2815,7 @@ export class GalaxyScene {
     if (!hit) return;
     if (hit.kind === 'blackhole') this.freeFlight();
     else if (hit.kind === 'waypoint') this.glideTo(hit.n);
-    else if (hit.i === this.ui.sector) this.zoomIn();
+    else if (!this.ui.hole && hit.i === this.ui.sector) this.zoomIn();
     else this.selectSystem(hit.i);
   };
 
@@ -2615,8 +2852,13 @@ export class GalaxyScene {
         copilot: this.ui.copilot?.text ?? null,
         chips: this.ui.copilot?.chips.map((c) => c.label) ?? [],
         droppedKeys: this.ui.droppedKeys,
+        hole: this.ui.hole,
+        /** The black hole's centre on screen (click it at galaxy zoom). */
+        holeScreen: this.blackHoleScreen(),
+        runSpeed: this.runSpeedNow(),
         viewport: { w: this.W, h: this.H, dpr: this.dpr },
         renderer: this.app?.renderer.name,
+        pixiReleases,
       }),
       frames: () => this.meter.stats(),
       /** How the last star-system framing went: 0 kept the whole system clear, 1 two either side, 2 one, 3 no sun, 4 nothing. */
@@ -2636,6 +2878,25 @@ export class GalaxyScene {
       move: (dir: 1 | -1) => this.move(dir),
       pressChip: (i: number) => this.pressChip(i),
       freeFlight: () => this.freeFlight(),
+      /** At galaxy zoom: select the black hole at the centre (as the arrow keys reach it). */
+      selectHole: () => this.selectSystem(SECTORS.length),
+      /** Force a Run's Overdrive on or off (null follows the real Run). */
+      overdrive: (on: boolean | null) => {
+        this.forced.overdrive = on;
+      },
+      /** Force a Run's Multiplier (1 to 4; null follows the real Run). */
+      multiplier: (m: number | null) => {
+        this.forced.multiplier = m;
+      },
+      /** Force the Backdrop a Run's space takes (STARFIELD, NEBULA, AURORA, DEEP_VOID; null: the equipped one). */
+      backdrop: (id: BackdropId | null) => {
+        this.forced.backdrop = id;
+      },
+      /**
+       * Play the jump drive now, from here to star system `sector` (default:
+       * the next one in, or the one before at the core). For recording.
+       */
+      jump: (sector?: number) => this.jumpTo(sector),
       dimTo: (a: number, ms?: number) => this.dimTo(a, ms),
       layers: () => Object.keys(this.debugLayers()),
       setLayerVisible: (name: string, visible: boolean) => {

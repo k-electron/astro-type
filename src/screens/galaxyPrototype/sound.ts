@@ -2,7 +2,8 @@
  * PROTOTYPE (#199), part 2. The one shared set of transition sounds, the same
  * for every player and every Sound Pack, synthesized with WebAudio (no files):
  * a whoosh for a flight, a soft click for a panel, and a tiny tick as a Star
- * or a Credit lands. The HUD's sound button mutes them.
+ * or a Credit lands. The jump drive gets its own: a charge climbing, and a
+ * boom as the ship bursts out of hyperspace. The HUD's sound button mutes them.
  *
  * The AudioContext is made at load and starts on the first key or click
  * (browsers allow sound only after one).
@@ -107,6 +108,88 @@ class TransitionSounds {
     osc.connect(og).connect(this.out);
     osc.start(t);
     osc.stop(t + dur + 0.05);
+  }
+
+  /**
+   * The jump drive charging: a low tone and a noise band both climbing, and
+   * a fast tremolo tightening, for `ms`.
+   */
+  charge(ms: number): void {
+    const ctx = this.ready('charge');
+    if (!ctx || !this.noise || !this.out) return;
+    const t = ctx.currentTime + 0.01;
+    const dur = ms / 1000;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(55, t);
+    osc.frequency.exponentialRampToValueAtTime(220, t + dur);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(300, t);
+    lp.frequency.exponentialRampToValueAtTime(2400, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.1, t + dur * 0.9);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.12);
+    // The tremolo: a gain wobbling faster and faster.
+    const trem = ctx.createGain();
+    trem.gain.value = 0.6;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.setValueAtTime(6, t);
+    lfo.frequency.exponentialRampToValueAtTime(28, t + dur);
+    const depth = ctx.createGain();
+    depth.gain.value = 0.4;
+    lfo.connect(depth).connect(trem.gain);
+    osc.connect(lp).connect(trem).connect(g).connect(this.out);
+    osc.start(t);
+    osc.stop(t + dur + 0.15);
+    lfo.start(t);
+    lfo.stop(t + dur + 0.15);
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const band = ctx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.Q.value = 3;
+    band.frequency.setValueAtTime(400, t);
+    band.frequency.exponentialRampToValueAtTime(3200, t + dur);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.exponentialRampToValueAtTime(0.25, t + dur);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.1);
+    src.connect(band).connect(ng).connect(this.out);
+    src.start(t, Math.random());
+    src.stop(t + dur + 0.15);
+  }
+
+  /** Bursting out of hyperspace: a deep boom, a sub drop under a burst of noise. */
+  boom(): void {
+    const ctx = this.ready('boom');
+    if (!ctx || !this.noise || !this.out) return;
+    const t = ctx.currentTime + 0.005;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(120, t);
+    osc.frequency.exponentialRampToValueAtTime(32, t + 0.9);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.75, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.3);
+    osc.connect(g).connect(this.out);
+    osc.start(t);
+    osc.stop(t + 1.35);
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(5000, t);
+    lp.frequency.exponentialRampToValueAtTime(180, t + 0.8);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.exponentialRampToValueAtTime(0.6, t + 0.01);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+    src.connect(lp).connect(ng).connect(this.out);
+    src.start(t, Math.random());
+    src.stop(t + 1);
   }
 
   /** A panel: a soft, short two-tone click. `up` for opening, down for closing. */

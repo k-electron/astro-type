@@ -772,3 +772,149 @@ export function pulseTexture(): Texture {
     ctx.stroke();
   });
 }
+
+/**
+ * The supermassive black hole's accretion disc, seen face on (the scene
+ * squashes it to the galaxy's tilt): white-hot at the inner edge, through
+ * gold and rose to violet, with spiral filaments wound the way the galaxy
+ * turns. Outer radius 500 px, inner edge 182 px (the shadow sits inside it at
+ * any tilt). Painted once.
+ */
+export function holeDiscTexture(): Texture {
+  const rand = rng(31);
+  return canvasTexture(1024, 1024, (ctx) => {
+    const c = 512;
+    const rIn = 182;
+    const rOut = 500;
+    const base = ctx.createRadialGradient(c, c, rIn - 6, c, c, rOut);
+    base.addColorStop(0, 'rgba(255,255,255,0)');
+    base.addColorStop(0.02, 'rgba(255,250,235,0.95)');
+    base.addColorStop(0.1, 'rgba(254,215,140,0.8)');
+    base.addColorStop(0.28, 'rgba(251,146,60,0.45)');
+    base.addColorStop(0.5, 'rgba(236,72,153,0.26)');
+    base.addColorStop(0.75, 'rgba(139,92,246,0.12)');
+    base.addColorStop(1, 'rgba(99,102,241,0)');
+    ctx.fillStyle = base;
+    ctx.beginPath();
+    ctx.arc(c, c, rOut, 0, Math.PI * 2);
+    ctx.arc(c, c, rIn - 6, 0, Math.PI * 2, true);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'lighter';
+    const cols = ['#fde68a', '#fdba74', '#f9a8d4', '#fef3c7', '#c4b5fd'];
+    for (let i = 0; i < 120; i++) {
+      const a0 = rand() * Math.PI * 2;
+      const r0 = rIn + rand() * 60;
+      const r1 = r0 + 80 + rand() * (rOut - r0 - 80);
+      const wind = -(1.6 + rand() * 1.4);
+      const col = cols[Math.floor(rand() * cols.length)];
+      ctx.lineWidth = 0.8 + rand() * 3.2;
+      ctx.beginPath();
+      for (let k = 0; k <= 48; k++) {
+        const t = k / 48;
+        const r = r0 + (r1 - r0) * t;
+        const a = a0 + wind * Math.log(r / r0);
+        const x = c + Math.cos(a) * r;
+        const y = c + Math.sin(a) * r;
+        if (k === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      const g = ctx.createRadialGradient(c, c, r0, c, c, r1);
+      g.addColorStop(0, rgba(mix(col, '#ffffff', 0.6), 0.7));
+      g.addColorStop(1, rgba(col, 0));
+      ctx.strokeStyle = g;
+      ctx.stroke();
+    }
+    // The hot inner rim.
+    ctx.shadowColor = '#fff7ed';
+    ctx.shadowBlur = 14;
+    ctx.strokeStyle = 'rgba(255,251,240,0.9)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(c, c, rIn + 3, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+}
+
+/**
+ * The lensing around the shadow, seen straight on whatever the disc's tilt:
+ * a thin, bright photon ring (shadow radius 100 px, ring at 108), a second
+ * fainter ring, and a broad halo of bent light, brighter on the side the disc
+ * turns towards the viewer. 512 px.
+ */
+export function lensTexture(): Texture {
+  return canvasTexture(512, 512, (ctx) => {
+    const c = 256;
+    const halo = ctx.createRadialGradient(c, c, 96, c, c, 250);
+    halo.addColorStop(0, 'rgba(254,243,199,0.55)');
+    halo.addColorStop(0.12, 'rgba(253,186,116,0.32)');
+    halo.addColorStop(0.4, 'rgba(244,114,182,0.12)');
+    halo.addColorStop(1, 'rgba(139,92,246,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(c, c, 250, 0, Math.PI * 2);
+    ctx.arc(c, c, 96, 0, Math.PI * 2, true);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'lighter';
+    // Doppler beaming: the approaching side is brighter.
+    const beam = ctx.createLinearGradient(c - 130, 0, c + 130, 0);
+    beam.addColorStop(0, 'rgba(255,255,255,0.95)');
+    beam.addColorStop(1, 'rgba(255,237,213,0.35)');
+    ctx.shadowColor = '#fff7ed';
+    ctx.shadowBlur = 10;
+    ctx.strokeStyle = beam;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(c, c, 108, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.shadowBlur = 4;
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(255,247,237,0.45)';
+    ctx.beginPath();
+    ctx.arc(c, c, 121, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+}
+
+/** A screen-filling vignette for the Deep Void Backdrop: clear in the middle, dark at the edges. 512 px. */
+export function vignetteTexture(): Texture {
+  return canvasTexture(512, 512, (ctx) => {
+    const g = ctx.createRadialGradient(256, 256, 120, 256, 256, 362);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(1, 'rgba(0,0,0,0.85)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 512);
+  });
+}
+
+/** The Aurora Backdrop's ribbons of green, teal and indigo light, wavering, painted once. 1024 x 512. */
+export function auroraTexture(): Texture {
+  return canvasTexture(1024, 512, (ctx) => {
+    const ribbons = [
+      { rgb: '52,211,153', y: 0.32, phase: 0 },
+      { rgb: '45,212,191', y: 0.48, phase: 2 },
+      { rgb: '129,140,248', y: 0.64, phase: 4 },
+    ];
+    // Soft edges: the ribbons are light, not shapes.
+    ctx.filter = 'blur(16px)';
+    for (const rb of ribbons) {
+      const baseY = rb.y * 512;
+      const g = ctx.createLinearGradient(0, baseY - 120, 0, baseY + 150);
+      g.addColorStop(0, `rgba(${rb.rgb},0)`);
+      g.addColorStop(0.35, `rgba(${rb.rgb},0.32)`);
+      g.addColorStop(1, `rgba(${rb.rgb},0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(0, baseY + 150);
+      for (let x = 0; x <= 1024; x += 16) {
+        const y =
+          baseY +
+          Math.sin(x * 0.006 + rb.phase) * 44 +
+          Math.sin(x * 0.017 + rb.phase) * 16;
+        ctx.lineTo(x, y - 70);
+      }
+      ctx.lineTo(1024, baseY + 150);
+      ctx.closePath();
+      ctx.fill();
+    }
+  });
+}

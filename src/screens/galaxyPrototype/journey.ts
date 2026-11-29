@@ -107,6 +107,8 @@ const DETOUR_BONUS = 150;
 const FORM_MS = 320;
 /** Where in the dive the deck starts forming. */
 const FORM_AT = 0.66;
+/** How far the map's space dims behind a Run (its stars stay about as bright as today's Flight Deck's). */
+const RUN_DIM = 0.18;
 /** A panel coming in (about a third of a second) and going. */
 const PANEL_MS = 280;
 const PANEL_OUT_MS = 240;
@@ -189,6 +191,7 @@ export class Journey {
       closeDebrief: () => this.closeDebrief(),
       freeFlight: () => this.openFreeFlight(),
       scenarioLoaded: () => this.scenarioLoaded(),
+      runFeed: () => this.runFeed(),
       keyMode: () =>
         this.ui.place === 'map'
           ? 'map'
@@ -221,6 +224,22 @@ export class Journey {
       this.scene.patch({ droppedKeys: this.scene.ui.droppedKeys + 1 });
     }
   };
+
+  /**
+   * What the Run playing now asks of the map's space: its Multiplier and
+   * Overdrive (the stars' speed) and the equipped Backdrop (their look), read
+   * from the real game, as today's `GlobalCosmicBackground` reads them. Off
+   * the Flight Deck (paused, a Debrief) the speed eases back.
+   */
+  private runFeed() {
+    const st = this.game.getState();
+    const onDeck = this.ui.place === 'run' && st.screen === 'flight-deck';
+    return {
+      multiplier: onDeck ? st.run.multiplier : 1,
+      overdrive: onDeck && st.run.overdriveActive,
+      backdrop: st.profile.cosmetics.backdrop.equipped,
+    };
+  }
 
   // ---------- Store and element refs for React ----------
 
@@ -480,8 +499,10 @@ export class Journey {
     if (this.scene.transitions.busy || this.ui.place !== 'map') return;
     this.game.send({ type: 'OPEN_ANALYTICS' });
   }
+  /** The fall into the black hole: at galaxy zoom only (it is the galaxy's centre). */
   openFreeFlight(): void {
     if (this.scene.transitions.busy || this.ui.place !== 'map') return;
+    if (this.scene.ui.zoom !== 'galaxy') return;
     this.scene.pulseHole();
     this.game.send({ type: 'OPEN_FREE_FLIGHT' });
   }
@@ -519,7 +540,12 @@ export class Journey {
         : Promise.resolve(true);
       const [a, b] = await Promise.all([this.dive(n, alive), panel]);
       if (!a || !b || !alive()) return;
-      scene.patch({ zoom: 'system', sector: waypoint(n).sector, waypoint: n });
+      scene.patch({
+        zoom: 'system',
+        sector: waypoint(n).sector,
+        waypoint: n,
+        hole: false,
+      });
       this.pose = 'dived';
     });
     if (this.ui.place === 'run') {
@@ -566,9 +592,12 @@ export class Journey {
         s: c.s * Math.exp(Math.log(DIVE_ZOOM) * k * k),
       };
       scene.diveFade = smoothstep(0.7, 1, t);
+      // The Run's own space (its Backdrop) comes in as the world goes.
+      scene.runSky = smoothstep(0.55, 1, t);
       scene.chromeAlpha = chrome0 * (1 - smoothstep(0, 0.35, t));
       scene.holeAlpha = hole0 * (1 - smoothstep(0, 0.35, t));
-      scene.setDim(dim0 + (0.5 - dim0) * smoothstep(0.3, 1, t));
+      // Light: a Run's stars show about as bright as today's Flight Deck's.
+      scene.setDim(dim0 + (RUN_DIM - dim0) * smoothstep(0.3, 1, t));
       // The text grows out of the planet.
       const g = ease.outCubic(clamp01((t - 0.5) / 0.5));
       const planet = scene.waypointOnScreen(n);
@@ -637,6 +666,13 @@ export class Journey {
     await scene.transitions.sequence('run-out', async (alive) => {
       scene.drift = 0;
       const view = scene.debriefView(n, model.copilot);
+      // Back at the star system (a Free Flight Run too: out of the black hole to your system).
+      scene.patch({
+        zoom: 'system',
+        sector: waypoint(n).sector,
+        waypoint: n,
+        hole: false,
+      });
       const back = this.backToMap('run-out', RUN_OUT_MS, 0.62, false, view);
       sounds.whoosh(RUN_OUT_MS, 'out');
       const fade = scene
@@ -680,7 +716,9 @@ export class Journey {
     const dim0 = scene.dimNow;
     const fall0 = scene.fall;
     const dive0 = scene.diveFade;
+    const sky0 = scene.runSky;
     const ok = await scene.tween(`${name}-pull`, ms, (t) => {
+      scene.runSky = sky0 * (1 - smoothstep(0, 0.6, t));
       const e = ease.inOutCubic(t);
       if (this.pose === 'dived' || (view && this.pose === 'fallen')) {
         scene.camera = {
@@ -1013,9 +1051,18 @@ export class Journey {
           transform: `scale(${1 - 0.04 * e})`,
         });
       });
-      const back = this.backToMap('run-abandon', ABANDON_MS, 0, true);
+      // A Free Flight Run climbs back out to the galaxy, at the black hole.
+      const free = this.run.mode === 'free';
+      const back = this.backToMap(
+        'run-abandon',
+        ABANDON_MS,
+        0,
+        true,
+        free ? scene.galaxyView(-1) : undefined,
+      );
       const [a, b] = await Promise.all([fade, back]);
       if (!a || !b || !alive()) return;
+      if (free) scene.patch({ zoom: 'galaxy', hole: true });
       this.set({ run: false, pause: false, place: 'map' });
       this.style('run', { filter: '' });
       scene.holeAlpha = 1;
@@ -1287,9 +1334,21 @@ export class Journey {
         if (!alive()) return;
         this.resetRunLayer();
         this.style('run', { opacity: '1' });
+        // Under the hole's glow, the map is gone: out of the hole into open
+        // space, the stars (only) rise out of the dark behind the deck.
+        const scene = this.scene;
+        scene.fall = 0;
+        scene.diveFade = 1;
+        scene.holeAlpha = 0;
+        scene.chromeAlpha = 0;
+        scene.mapAlpha = 0;
+        scene.setDim(RUN_DIM);
+        this.pose = 'dived';
         sounds.whoosh(600, 'in', 0.7);
         let formed: Promise<boolean> | null = null;
         const ok = await this.scene.tween('free-flight-fold', 380, (t) => {
+          scene.mapAlpha = smoothstep(0.15, 1, t);
+          scene.runSky = smoothstep(0.15, 1, t);
           const e = ease.inCubic(clamp01(t / 0.8));
           this.style('ffPanel', {
             opacity: String(1 - e),
@@ -1309,7 +1368,10 @@ export class Journey {
         await (formed ?? this.formDeck(alive));
       },
     );
-    if (this.ui.place === 'run') proto.hold(false);
+    if (this.ui.place === 'run') {
+      this.scene.drift = 1;
+      proto.hold(false);
+    }
   }
 
   // ---------- Debrief models ----------

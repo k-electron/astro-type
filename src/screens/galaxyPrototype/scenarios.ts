@@ -87,7 +87,7 @@ export const SCENARIOS: Record<string, Profile> = {
     current: 1,
     fixed: [],
     copilot: {
-      text: "I'm your Co-pilot. Let's find the home keys.",
+      text: "I'm your Co-pilot. We start out here on the rim. Let's find the home keys.",
       chips: [fly(1)],
     },
   },
@@ -146,7 +146,7 @@ export const SCENARIOS: Record<string, Profile> = {
       sector: 1,
       gain: { waypoint: 8, from: 1, to: 2 },
       arrival: {
-        text: 'Jump drive full: the top row is open. Your fingers reach up from here, R and U first.',
+        text: 'Jump drive full: the top row is open, one swirl further in. Your fingers reach up from here, R and U first.',
         big: true,
         chips: [
           fly(9),

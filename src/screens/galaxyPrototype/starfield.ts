@@ -7,6 +7,12 @@
  * The cycling layers make a zoom feel like flight: each layer grows with the
  * zoom, fades in small and out big, and wraps round, so stars keep streaming
  * past however far you fly. Panning moves nearer (bigger) layers faster.
+ *
+ * Second iteration: `flow` streams the cycling layers forward without moving
+ * the camera (a Run's speed: faster with the Multiplier, fastest in
+ * Overdrive), `panHold` stops the layers sliding while the jump drive moves
+ * the camera across the galaxy inside its tunnel, and `setLook` blends the
+ * map's own space toward a Run's equipped Backdrop.
  */
 import {
   type BLEND_MODES,
@@ -15,9 +21,84 @@ import {
   TilingSprite,
   type Texture,
 } from 'pixi.js';
+import type { BackdropId } from '../../game/schemas';
+import { BACKDROPS } from '../backdrops';
 import type { Camera } from './camera';
 import { clamp01, smoothstep } from './camera';
-import { nebulaTexture, rng, starTile, streakTexture } from './textures';
+import {
+  auroraTexture,
+  glowTexture,
+  nebulaTexture,
+  rng,
+  starTile,
+  streakTexture,
+  vignetteTexture,
+} from './textures';
+
+/**
+ * How the space looks: the map's own, or a Run's Backdrop (the Hangar's
+ * cosmetic, "the space the stars drift in"). Multipliers on the map's look.
+ */
+export interface SkyLook {
+  /** The near, streaming stars and the far ones. */
+  stars: number;
+  far: number;
+  nebula: number;
+  /** The Aurora's ribbons, the Deep Void's vignette and its violet glow below. */
+  aurora: number;
+  vignette: number;
+  violet: number;
+}
+
+export const MAP_LOOK: SkyLook = {
+  stars: 1,
+  far: 1,
+  nebula: 1,
+  aurora: 0,
+  vignette: 0,
+  violet: 0,
+};
+
+/**
+ * A Backdrop's look in the map's own star field: its star count and
+ * brightness (from the real `BACKDROPS` table) set how many stars show, and
+ * its ambient layer is drawn from textures painted once (Nebula's clouds are
+ * the map's nebulae, brighter; Aurora's ribbons; Deep Void's vignette).
+ */
+export function backdropLook(id: BackdropId): SkyLook {
+  const b = BACKDROPS[id];
+  const density = b.stars / BACKDROPS.STARFIELD.stars;
+  const stars = b.starAlpha * (0.35 + 0.65 * density);
+  switch (id) {
+    case 'NEBULA':
+      return { ...MAP_LOOK, stars, far: stars, nebula: 1.7 };
+    case 'AURORA':
+      return { ...MAP_LOOK, stars, far: stars, nebula: 0.35, aurora: 1 };
+    case 'DEEP_VOID':
+      return {
+        stars,
+        far: stars * 0.6,
+        nebula: 0,
+        aurora: 0,
+        vignette: 1,
+        violet: 1,
+      };
+    default:
+      return { ...MAP_LOOK, nebula: 0.55 };
+  }
+}
+
+function mixLook(a: SkyLook, b: SkyLook, t: number): SkyLook {
+  const m = (x: number, y: number) => x + (y - x) * t;
+  return {
+    stars: m(a.stars, b.stars),
+    far: m(a.far, b.far),
+    nebula: m(a.nebula, b.nebula),
+    aurora: m(a.aurora, b.aurora),
+    vignette: m(a.vignette, b.vignette),
+    violet: m(a.violet, b.violet),
+  };
+}
 
 const CYCLE = Math.log(3);
 const LAYERS = 3;
@@ -51,6 +132,14 @@ export class StarField {
   private readonly streaks: Streak[] = [];
   private readonly rand = rng(909);
   private readonly dpr: number;
+  /** Extra forward travel of the cycling layers, in log-zoom units (wraps). */
+  private flowLog = 0;
+  /** 0 the layers follow the camera's pan; 1 they hold still (the jump's tunnel). */
+  panHold = 0;
+  private look: SkyLook = MAP_LOOK;
+  private readonly aurora: Sprite;
+  private readonly violet: Sprite;
+  private readonly vignette: Sprite;
 
   constructor(dpr: number, refScale: number) {
     this.dpr = dpr;
@@ -72,7 +161,17 @@ export class StarField {
       width: 100,
       height: 100,
     });
-    this.back.addChild(this.far, this.nebulae);
+    this.aurora = new Sprite(auroraTexture());
+    this.aurora.blendMode = 'add' as BLEND_MODES;
+    this.aurora.visible = false;
+    this.violet = new Sprite(glowTexture());
+    this.violet.anchor.set(0.5);
+    this.violet.tint = 0x6d28d9;
+    this.violet.blendMode = 'add' as BLEND_MODES;
+    this.violet.visible = false;
+    this.vignette = new Sprite(vignetteTexture());
+    this.vignette.visible = false;
+    this.back.addChild(this.far, this.nebulae, this.aurora, this.violet);
     for (let i = 0; i < LAYERS; i++) {
       const sprite = new TilingSprite({
         texture: starTile({
@@ -98,6 +197,7 @@ export class StarField {
       });
       this.back.addChild(sprite);
     }
+    this.back.addChild(this.vignette);
     // Nebulae: big soft clouds in the palette, a little nearer than the far stars.
     const tex: Texture[] = [
       nebulaTexture(5),
@@ -135,7 +235,17 @@ export class StarField {
 
   private readonly refScale: number;
 
+  /** Blend the map's look toward `look` by `mix` (0 the map's own, 1 the look). */
+  setLook(look: SkyLook, mix: number): void {
+    this.look = mix <= 0 ? MAP_LOOK : mixLook(MAP_LOOK, look, clamp01(mix));
+  }
+
   resize(w: number, h: number): void {
+    this.vignette.width = w;
+    this.vignette.height = h;
+    this.aurora.width = w * 1.25;
+    this.aurora.height = h * 0.62;
+    this.violet.scale.set((Math.max(w, h) * 0.6) / 64, (h * 0.5) / 64);
     this.far.width = w;
     this.far.height = h;
     for (const l of this.layers) {
@@ -155,30 +265,38 @@ export class StarField {
     w: number,
     h: number,
     dt: number,
+    /** Extra forward travel this frame, in log-zoom units (a Run's speed). */
+    flow = 0,
   ): void {
     // World pan this frame, in screen pixels at the current scale.
-    const panX = (cam.x - prev.x) * cam.s;
-    const panY = (cam.y - prev.y) * cam.s;
+    const hold = 1 - clamp01(this.panHold);
+    const panX = (cam.x - prev.x) * cam.s * hold;
+    const panY = (cam.y - prev.y) * cam.s * hold;
     const logS = Math.log(cam.s / this.refScale);
+    this.flowLog = (this.flowLog + flow) % (CYCLE * 64);
+    const look = this.look;
 
     this.farOx += panX * 0.025;
     this.farOy += panY * 0.025;
     const farM = Math.exp(logS * 0.06);
     this.far.tileScale.set(farM / this.dpr);
+    this.far.alpha = look.far;
     this.far.tilePosition.set(
       vc.x - this.farOx * farM,
       vc.y - this.farOy * farM,
     );
 
     for (const l of this.layers) {
-      const cyc = (((logS * ZOOM_FOLLOW + l.phase) % CYCLE) + CYCLE) % CYCLE;
+      const cyc =
+        (((logS * ZOOM_FOLLOW + this.flowLog + l.phase) % CYCLE) + CYCLE) %
+        CYCLE;
       const frac = cyc / CYCLE;
       const m = Math.exp(cyc);
       l.ox += panX * PAN_DEPTH;
       l.oy += panY * PAN_DEPTH;
       l.sprite.tileScale.set(m / this.dpr);
       l.sprite.tilePosition.set(vc.x - l.ox * m, vc.y - l.oy * m);
-      l.sprite.alpha = Math.sin(Math.PI * frac) ** 0.8;
+      l.sprite.alpha = Math.sin(Math.PI * frac) ** 0.8 * look.stars;
     }
 
     // Nebulae: a deep layer that follows half the zoom.
@@ -187,7 +305,27 @@ export class StarField {
     this.nebOy += (panY * 0.3) / nm;
     this.nebulae.scale.set(nm);
     this.nebulae.position.set(vc.x - this.nebOx * nm, vc.y - this.nebOy * nm);
-    this.nebulae.alpha = 0.55 + 0.45 * smoothstep(0, 2.2, logS);
+    this.nebulae.alpha =
+      (0.55 + 0.45 * smoothstep(0, 2.2, logS)) * Math.min(1.8, look.nebula);
+    this.nebulae.visible = this.nebulae.alpha > 0.003;
+    // A Backdrop's own layer: Aurora's ribbons sway across the top, Deep
+    // Void's vignette closes in with a violet glow breathing below.
+    const tt = performance.now() / 1000;
+    this.aurora.visible = look.aurora > 0.003;
+    if (this.aurora.visible) {
+      this.aurora.alpha = look.aurora * (0.8 + 0.2 * Math.sin(tt * 0.7));
+      this.aurora.position.set(
+        -w * 0.125 + Math.sin(tt * 0.23) * w * 0.08,
+        h * 0.02 + Math.sin(tt * 0.31) * 10,
+      );
+    }
+    this.violet.visible = look.violet > 0.003;
+    if (this.violet.visible) {
+      this.violet.position.set(w / 2, h * 1.02);
+      this.violet.alpha = look.violet * (0.32 + 0.1 * Math.sin(tt * 0.6));
+    }
+    this.vignette.visible = look.vignette > 0.003;
+    this.vignette.alpha = look.vignette;
 
     // Streaks: the world's own flow on screen this frame, drawn as motion blur.
     const per = 16.67 / Math.max(1, dt);
@@ -197,8 +335,8 @@ export class StarField {
       // A point at screen offset (x, y) from the centre: its world point, then where that is now.
       const wx = prev.x + st.x / prev.s;
       const wy = prev.y + st.y / prev.s;
-      const nx = (wx - cam.x) * cam.s;
-      const ny = (wy - cam.y) * cam.s;
+      const nx = (wx - (prev.x + (cam.x - prev.x) * hold)) * cam.s;
+      const ny = (wy - (prev.y + (cam.y - prev.y) * hold)) * cam.s;
       const fx = nx - st.x;
       const fy = ny - st.y;
       const speed = Math.hypot(fx, fy) * per;

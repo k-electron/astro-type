@@ -44,7 +44,10 @@ for (const [w, h] of sizes) {
   const page = await ctx.newPage();
   page.on('console', (m) => {
     const t = m.text();
-    if ((m.type() === 'error' || m.type() === 'warning') && !t.includes('GL Driver'))
+    if (
+      (m.type() === 'error' || m.type() === 'warning') &&
+      !t.includes('GL Driver')
+    )
       console.log(`[${m.type()}]`, t.slice(0, 300));
   });
   page.on('pageerror', (e) => console.log('[pageerror]', e.message));
@@ -80,20 +83,34 @@ for (const [w, h] of sizes) {
     await idle();
     const after = await state();
     const v = verify ? await verify() : true;
-    const ok = busy && after.droppedKeys - before.droppedKeys >= keys.length && v;
-    checks.push({ label, busy, dropped: after.droppedKeys - before.droppedKeys, pressed: keys.length, verified: v, ok });
-    console.log(`  drop-check ${label}: busy=${busy} dropped ${after.droppedKeys - before.droppedKeys}/${keys.length} verified=${v} ${ok ? 'OK' : 'FAIL'}`);
+    const ok =
+      busy && after.droppedKeys - before.droppedKeys >= keys.length && v;
+    checks.push({
+      label,
+      busy,
+      dropped: after.droppedKeys - before.droppedKeys,
+      pressed: keys.length,
+      verified: v,
+      ok,
+    });
+    console.log(
+      `  drop-check ${label}: busy=${busy} dropped ${after.droppedKeys - before.droppedKeys}/${keys.length} verified=${v} ${ok ? 'OK' : 'FAIL'}`,
+    );
   };
   const allStats = [];
   const keepStats = async () => {
     try {
-      allStats.push(...(await G(() => window.__galaxy?.transitionStats() ?? [])));
+      allStats.push(
+        ...(await G(() => window.__galaxy?.transitionStats() ?? [])),
+      );
     } catch {}
   };
   const go = async (scenario) => {
     await keepStats();
     await page.goto(`${base}?galaxy=${scenario}${args.fps ? '&fps=1' : ''}`);
-    await page.waitForFunction(() => window.__galaxy?.place, null, { timeout: 30000 });
+    await page.waitForFunction(() => window.__galaxy?.place, null, {
+      timeout: 30000,
+    });
     report.renderer = (await state()).renderer;
     if (slow !== 1) await G((k) => window.__galaxy.slowmo(k), slow);
   };
@@ -101,7 +118,11 @@ for (const [w, h] of sizes) {
 
   // ---------- Debriefs over the map ----------
   if (want('debriefs')) {
-    for (const name of ['debrief-waypoint', 'debrief-detour', 'debrief-detour-passed']) {
+    for (const name of [
+      'debrief-waypoint',
+      'debrief-detour',
+      'debrief-detour-passed',
+    ]) {
       console.log(tag, name);
       await go(name);
       await frames(`${name}-in`, [350, 700]);
@@ -142,7 +163,9 @@ for (const [w, h] of sizes) {
       ['r', 'e', 's', 'Enter', 'Escape', ' '],
       async () => {
         const g = await G(() => window.__galaxy.game());
-        return g.typed === 0 && g.screen === 'flight-deck' && g.phase === 'running';
+        return (
+          g.typed === 0 && g.screen === 'flight-deck' && g.phase === 'running'
+        );
       },
     );
     // The same flight again, for frames.
@@ -157,7 +180,10 @@ for (const [w, h] of sizes) {
     // The Run itself: two PixiJS canvases on the page, typing at about 40 WPM.
     const typing = G(() => window.__galaxy.autoType({ wpm: 40, miss: 0.03 }));
     await page.waitForTimeout(2600);
-    runFrames.push({ what: 'Run (typing, both canvases)', ...(await G(() => window.__galaxy.frames())) });
+    runFrames.push({
+      what: 'Run (typing, both canvases)',
+      ...(await G(() => window.__galaxy.frames())),
+    });
     await shot('run-typing');
     // Pause: the view dims.
     await dropCheck(
@@ -182,7 +208,10 @@ for (const [w, h] of sizes) {
     await idle();
     await page.waitForTimeout(300);
     await shot('run-debrief');
-    console.log('  debrief', JSON.stringify(await G(() => window.__galaxy.debrief())));
+    console.log(
+      '  debrief',
+      JSON.stringify(await G(() => window.__galaxy.debrief())),
+    );
     // Enter presses the Co-pilot's first chip: the next Run, straight from the Debrief.
     await dropCheck(
       'debrief → run',
@@ -269,9 +298,20 @@ for (const [w, h] of sizes) {
     console.log(tag, 'free-flight');
     await go('mid-sector');
     await idle();
+    // The black hole is the galaxy's centre, at galaxy zoom only: Esc out, then click it.
+    const toHole = async () => {
+      if ((await state()).zoom !== 'galaxy') {
+        await page.keyboard.press('Escape');
+        await idle();
+      }
+      const hs = (await state()).holeScreen;
+      await page.mouse.click(hs.x, hs.y);
+    };
+    await page.keyboard.press('Escape');
+    await idle();
     await dropCheck(
       'free-flight-in',
-      () => page.mouse.click(w - 58, h - 58),
+      toHole,
       ['Escape', 'Enter'],
       async () => (await G(() => window.__galaxy.place())) === 'free-flight',
     );
@@ -281,7 +321,7 @@ for (const [w, h] of sizes) {
       ['Escape', 'Enter'],
       async () => (await G(() => window.__galaxy.place())) === 'map',
     );
-    await page.mouse.click(w - 58, h - 58);
+    await toHole();
     await frames('free-flight-in', [200, 500, 800, 1050, 1300]);
     await idle();
     await page.waitForTimeout(200);
@@ -297,7 +337,7 @@ for (const [w, h] of sizes) {
     await shot('free-flight-debrief');
     await page.keyboard.press('Escape');
     await idle();
-    await page.mouse.click(w - 58, h - 58);
+    await toHole();
     await idle();
     await page.keyboard.press('Escape');
     await frames('free-flight-out', [150, 450, 800]);
@@ -316,7 +356,9 @@ writeFileSync(
 );
 
 // A table per size: each named transition, worst-case over its plays.
-console.log(`\nrenderer: ${report.renderer} (${gpu ? 'headed Chromium, ANGLE Metal' : 'headless'})`);
+console.log(
+  `\nrenderer: ${report.renderer} (${gpu ? 'headed Chromium, ANGLE Metal' : 'headless'})`,
+);
 for (const [tag, r] of Object.entries(report.sizes)) {
   console.log(`\n${tag}`);
   const by = {};
@@ -331,8 +373,12 @@ for (const [tag, r] of Object.entries(report.sizes)) {
     );
   }
   for (const f of r.runFrames)
-    console.log(`  ${f.what.padEnd(34)} avg ${f.avgMs} p95 ${f.p95Ms} worst ${f.worstMs} work p95 ${f.p95WorkMs}`);
+    console.log(
+      `  ${f.what.padEnd(34)} avg ${f.avgMs} p95 ${f.p95Ms} worst ${f.worstMs} work p95 ${f.p95WorkMs}`,
+    );
   const failed = r.checks.filter((c) => !c.ok);
-  console.log(`  key-drop checks: ${r.checks.length - failed.length}/${r.checks.length} OK`);
+  console.log(
+    `  key-drop checks: ${r.checks.length - failed.length}/${r.checks.length} OK`,
+  );
   for (const c of failed) console.log('   FAIL', JSON.stringify(c));
 }

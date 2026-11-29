@@ -151,21 +151,25 @@ for (const s of SECTORS) {
   if (s.index > 0) s.gate = SECTORS[s.index - 1].waypoints.length * 2;
 }
 
-// Systems sit along one spiral arm, from near the core out to open space.
+// Systems sit along one spiral arm, from the outer swirl in towards the
+// core: Sector 1 on the rim, the speed Sector (Open space) nearest the black
+// hole at the centre. The route winds inwards Sector by Sector.
 const R_IN = 1500;
 const R_OUT = 4300;
 for (const s of SECTORS) {
-  const r = R_IN + (s.index / (SECTORS.length - 1)) * (R_OUT - R_IN);
+  const r = R_OUT - (s.index / (SECTORS.length - 1)) * (R_OUT - R_IN);
   s.theta = thetaFor(r);
   const p = armPoint(s.theta);
   s.x = p.x;
   s.y = p.y;
-  // Waypoints: a spiral of orbits around the system's star.
+  // Waypoints: a spiral of orbits around the system's star, from the
+  // outermost orbit in: the first Waypoint farthest out, the review nearest
+  // the sun.
   const m = s.waypoints.length;
   const start = Math.PI * 0.75 + s.index * 1.1;
   const step = m > 6 ? 0.78 : 0.95;
   for (const w of s.waypoints) {
-    const orbit = 130 + w.index * (m > 6 ? 23 : 28);
+    const orbit = 130 + (m - 1 - w.index) * (m > 6 ? 23 : 28);
     const a = start + w.index * step;
     w.orbit = orbit;
     w.x = s.x + Math.cos(a) * orbit;
