@@ -90,6 +90,43 @@ export function copilotBottom(chrome: boolean): number {
 
 export type Zoom = 'galaxy' | 'system';
 
+/** The Waypoint card's width (the card pins to the right of the Waypoint, or left). */
+export const CARD_W = 268;
+/** About how tall the card is, for framing. */
+const CARD_H = 300;
+/** How the card hangs beside its Waypoint: centred on it, mostly below it, or mostly above it (the share of the card above the Waypoint). */
+type CardHang = 'mid' | 'low' | 'high';
+const HANG: Record<CardHang, number> = { mid: 0.5, low: 0.17, high: 0.83 };
+
+/** Where the Debrief panel sits: right of the Co-pilot's bubble, under the HUD. */
+export function debriefBox(
+  W: number,
+  chrome: boolean,
+): { left: number; width: number; top: number; bottom: number } {
+  const left0 = COPILOT_LEFT + COPILOT_SIZE + 12 + Math.min(370, W - 140) + 22;
+  const avail = W - left0 - 22;
+  const width = Math.min(1120, avail);
+  return {
+    left: left0 + (avail - width) / 2,
+    width,
+    top: HUD_H + 14,
+    bottom: chrome ? 62 : 18,
+  };
+}
+
+interface Box {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+function overlaps(a: Box, b: Box): boolean {
+  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+}
+function inside(a: Box, b: Box): boolean {
+  return a.x0 >= b.x0 && a.x1 <= b.x1 && a.y0 >= b.y0 && a.y1 <= b.y1;
+}
+
 export interface Gauge {
   sector: number;
   stars: number;
@@ -133,6 +170,10 @@ export interface SceneHooks {
 }
 
 const FONT_UI = 'Inter, ui-sans-serif, system-ui, sans-serif';
+/** A step between Waypoints (or systems): about half a second with the card. */
+const GLIDE_MS = 430;
+/** Zooming between the galaxy and a star system: about a second with the card. */
+const ZOOM_MS = 820;
 const FONT_MONO = '"JetBrains Mono", ui-monospace, monospace';
 const LOCKED_TINT = 0x475569;
 
@@ -197,6 +238,14 @@ function text(
   t.anchor.set(0.5, 0);
   t.roundPixels = true;
   return t;
+}
+
+/** Change a label's colour only if it changes: each change paints its texture again. */
+function setFill(t: Text, fill: string): void {
+  if (t.style.fill !== fill) t.style.fill = fill;
+}
+function setText(t: Text, str: string): void {
+  if (t.text !== str) t.text = str;
 }
 
 function lerpColor(a: number, b: number, t: number): number {
@@ -311,6 +360,7 @@ export class GalaxyScene {
   private dimAlpha = 0;
   private time = 0;
   private last = performance.now();
+  private lastCallback = performance.now();
   private lastWork = 0;
   private raf = 0;
 
@@ -449,6 +499,8 @@ export class GalaxyScene {
     this.buildStatic();
     this.buildContent();
     this.layout();
+    // Everything costly reaches the GPU now, before the first frame shows.
+    this.warmAll();
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKey, true);
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
@@ -457,6 +509,9 @@ export class GalaxyScene {
     window.addEventListener('pointerup', this.onPointerUp);
     this.installDebug();
     this.last = performance.now();
+    this.lastCallback = this.last;
+    // The transitions' clock starts now, not when the scene was made.
+    this.transitions.step(this.last, 0, 0);
     this.raf = requestAnimationFrame(this.loop);
     if (this.hooks) this.hooks.scenarioLoaded();
     else void this.opening();
@@ -674,41 +729,10 @@ export class GalaxyScene {
     this.chainMarks = [];
     this.pulses = [];
     const dpr = this.dpr;
-    const galS = this.galaxyScale();
 
     // The route between systems, along the arm.
     this.galaxyRoute = new Graphics();
-    for (let i = 0; i < SECTORS.length - 1; i++) {
-      const a = SECTORS[i];
-      const b = SECTORS[i + 1];
-      const pts: { x: number; y: number }[] = [];
-      for (let k = 0; k <= 40; k++)
-        pts.push(armPoint(a.theta + ((b.theta - a.theta) * k) / 40));
-      const open = this.isSectorOpen(b.index);
-      const width = 2.2 / galS;
-      if (open) {
-        this.galaxyRoute.moveTo(pts[0].x, pts[0].y);
-        for (const p of pts.slice(1)) this.galaxyRoute.lineTo(p.x, p.y);
-        this.galaxyRoute.stroke({
-          width: width * 3.5,
-          color: 0x22d3ee,
-          alpha: 0.14,
-        });
-        this.galaxyRoute.moveTo(pts[0].x, pts[0].y);
-        for (const p of pts.slice(1)) this.galaxyRoute.lineTo(p.x, p.y);
-        this.galaxyRoute.stroke({ width, color: 0x67e8f9, alpha: 0.8 });
-      } else {
-        for (let k = 0; k < pts.length - 1; k += 2) {
-          this.galaxyRoute.moveTo(pts[k].x, pts[k].y);
-          this.galaxyRoute.lineTo(pts[k + 1].x, pts[k + 1].y);
-        }
-        this.galaxyRoute.stroke({
-          width: width * 0.8,
-          color: 0x94a3b8,
-          alpha: 0.4,
-        });
-      }
-    }
+    this.drawGalaxyRoute();
     this.routeLayer.addChild(this.galaxyRoute);
 
     for (const sector of SECTORS) {
@@ -744,47 +768,7 @@ export class GalaxyScene {
       }
       this.orbitLayer.addChild(orbits);
       const route = new Graphics();
-      for (let i = 0; i < sector.waypoints.length - 1; i++) {
-        const a = sector.waypoints[i];
-        const b = sector.waypoints[i + 1];
-        // Bow the segment outward, along the orbits.
-        const mx = (a.x + b.x) / 2 - sector.x;
-        const my = (a.y + b.y) / 2 - sector.y;
-        const ml = Math.hypot(mx, my) || 1;
-        const bow = (a.orbit + b.orbit) / 2 - ml;
-        const cx = sector.x + mx + (mx / ml) * bow * 1.9;
-        const cy = sector.y + my + (my / ml) * bow * 1.9;
-        const lit = this.isOpen(b.n);
-        if (lit) {
-          route
-            .moveTo(a.x, a.y)
-            .quadraticCurveTo(cx, cy, b.x, b.y)
-            .stroke({ width: 6, color: sector.color, alpha: 0.14 });
-          route
-            .moveTo(a.x, a.y)
-            .quadraticCurveTo(cx, cy, b.x, b.y)
-            .stroke({ width: 1.8, color: 0xe0f2fe, alpha: 0.75 });
-        } else {
-          for (let k = 0; k < 14; k += 2) {
-            const p = (t: number) => ({
-              x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * cx + t * t * b.x,
-              y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * cy + t * t * b.y,
-            });
-            const p0 = p(k / 14);
-            const p1 = p((k + 1) / 14);
-            route.moveTo(p0.x, p0.y).lineTo(p1.x, p1.y);
-          }
-          route.stroke({ width: 1.4, color: 0x94a3b8, alpha: 0.45 });
-        }
-        if (sector.speed) {
-          const t = text('2★', 10, '600', lit ? '#fcd34d' : '#64748b', dpr, {
-            fontFamily: FONT_MONO,
-          });
-          t.anchor.set(0.5);
-          this.labelLayer.addChild(t);
-          this.chainMarks.push({ a, b, t });
-        }
-      }
+      this.drawSystemRoute(route, sector, true);
       this.routeLayer.addChild(route);
 
       // Galaxy label.
@@ -891,6 +875,98 @@ export class GalaxyScene {
       this.buildBadge(waypoint(f.waypoint), f.label);
   }
 
+  /** The route between systems, along the arm: lit where the next system is open. */
+  private drawGalaxyRoute(): void {
+    const galS = this.galaxyScale();
+    this.galaxyRoute.clear();
+    for (let i = 0; i < SECTORS.length - 1; i++) {
+      const a = SECTORS[i];
+      const b = SECTORS[i + 1];
+      const pts: { x: number; y: number }[] = [];
+      for (let k = 0; k <= 40; k++)
+        pts.push(armPoint(a.theta + ((b.theta - a.theta) * k) / 40));
+      const open = this.isSectorOpen(b.index);
+      const width = 2.2 / galS;
+      if (open) {
+        this.galaxyRoute.moveTo(pts[0].x, pts[0].y);
+        for (const p of pts.slice(1)) this.galaxyRoute.lineTo(p.x, p.y);
+        this.galaxyRoute.stroke({
+          width: width * 3.5,
+          color: 0x22d3ee,
+          alpha: 0.14,
+        });
+        this.galaxyRoute.moveTo(pts[0].x, pts[0].y);
+        for (const p of pts.slice(1)) this.galaxyRoute.lineTo(p.x, p.y);
+        this.galaxyRoute.stroke({ width, color: 0x67e8f9, alpha: 0.8 });
+      } else {
+        for (let k = 0; k < pts.length - 1; k += 2) {
+          this.galaxyRoute.moveTo(pts[k].x, pts[k].y);
+          this.galaxyRoute.lineTo(pts[k + 1].x, pts[k + 1].y);
+        }
+        this.galaxyRoute.stroke({
+          width: width * 0.8,
+          color: 0x94a3b8,
+          alpha: 0.4,
+        });
+      }
+    }
+  }
+
+  /** The route inside a system, Waypoint to Waypoint: lit where the next one is open. */
+  private drawSystemRoute(
+    route: Graphics,
+    sector: Sector,
+    create: boolean,
+  ): void {
+    route.clear();
+    for (let i = 0; i < sector.waypoints.length - 1; i++) {
+      const a = sector.waypoints[i];
+      const b = sector.waypoints[i + 1];
+      // Bow the segment outward, along the orbits.
+      const mx = (a.x + b.x) / 2 - sector.x;
+      const my = (a.y + b.y) / 2 - sector.y;
+      const ml = Math.hypot(mx, my) || 1;
+      const bow = (a.orbit + b.orbit) / 2 - ml;
+      const cx = sector.x + mx + (mx / ml) * bow * 1.9;
+      const cy = sector.y + my + (my / ml) * bow * 1.9;
+      const lit = this.isOpen(b.n);
+      if (lit) {
+        route
+          .moveTo(a.x, a.y)
+          .quadraticCurveTo(cx, cy, b.x, b.y)
+          .stroke({ width: 6, color: sector.color, alpha: 0.14 });
+        route
+          .moveTo(a.x, a.y)
+          .quadraticCurveTo(cx, cy, b.x, b.y)
+          .stroke({ width: 1.8, color: 0xe0f2fe, alpha: 0.75 });
+      } else {
+        for (let k = 0; k < 14; k += 2) {
+          const p = (t: number) => ({
+            x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * cx + t * t * b.x,
+            y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * cy + t * t * b.y,
+          });
+          const p0 = p(k / 14);
+          const p1 = p((k + 1) / 14);
+          route.moveTo(p0.x, p0.y).lineTo(p1.x, p1.y);
+        }
+        route.stroke({ width: 1.4, color: 0x94a3b8, alpha: 0.45 });
+      }
+      if (sector.speed) {
+        const fill = lit ? '#fcd34d' : '#64748b';
+        const mark = this.chainMarks.find((c) => c.a === a && c.b === b);
+        if (mark) setFill(mark.t, fill);
+        else if (create) {
+          const t = text('2★', 10, '600', fill, this.dpr, {
+            fontFamily: FONT_MONO,
+          });
+          t.anchor.set(0.5);
+          this.labelLayer.addChild(t);
+          this.chainMarks.push({ a, b, t });
+        }
+      }
+    }
+  }
+
   private buildMoon(): void {
     const d = this.ui.profile.detour;
     if (!d) return;
@@ -970,18 +1046,24 @@ export class GalaxyScene {
     const p = this.shownProfile();
     const i = v.sector.index;
     const open = v.litTarget > 0.5;
-    v.name.style.fill = open ? '#f1f5f9' : '#94a3b8';
+    setFill(v.name, open ? '#f1f5f9' : '#94a3b8');
     if (open) {
-      v.sub.text = v.sector.speed
-        ? `★ ${sectorStars(p, i)}  ·  2★ chain`
-        : `★ ${sectorStars(p, i)} / ${v.sector.maxStars}`;
-      v.sub.style.fill = '#fcd34d';
+      setText(
+        v.sub,
+        v.sector.speed
+          ? `★ ${sectorStars(p, i)}  ·  2★ chain`
+          : `★ ${sectorStars(p, i)} / ${v.sector.maxStars}`,
+      );
+      setFill(v.sub, '#fcd34d');
       v.lock.visible = false;
     } else {
       const have = i > 0 ? sectorStars(p, i - 1) : 0;
-      v.sub.text = `${Math.min(have, v.sector.gate ?? 0)} of ${v.sector.gate} ★`;
+      setText(
+        v.sub,
+        `${Math.min(have, v.sector.gate ?? 0)} of ${v.sector.gate} ★`,
+      );
       const next = i === frontierSector(p, this.ui.hidden) + 1;
-      v.sub.style.fill = next ? '#fde68a' : '#94a3b8';
+      setFill(v.sub, next ? '#fde68a' : '#94a3b8');
       v.lock.visible = true;
       v.lock.position.set(-v.sub.width / 2 - 4, 19);
     }
@@ -991,7 +1073,7 @@ export class GalaxyScene {
     const open = v.litTarget > 0.5;
     const stars = this.starsShown(v.w.n);
     const current = v.w.n === this.ui.profile.current;
-    v.name.style.fill = !open ? '#8391a7' : current ? '#67e8f9' : '#e2e8f0';
+    setFill(v.name, !open ? '#8391a7' : current ? '#67e8f9' : '#e2e8f0');
     v.lock.visible = !open;
     for (const [i, p] of v.pips.entries()) {
       p.visible = open;
@@ -1045,6 +1127,182 @@ export class GalaxyScene {
       Math.min(2.2, Math.min(this.W * 0.85, this.H - HUD_H) / 640),
     );
   }
+  /** The lowest the card's foot goes: above the bottom row (the prototype's switcher). */
+  cardFloor(): number {
+    return this.H - (this.chrome ? 60 : 12);
+  }
+  /** The smallest scale a star system is framed at (the zoom mix reads 1 from here). */
+  private systemFloor(): number {
+    return this.systemScale() * 0.42;
+  }
+
+  /** Debug: how the last framing went (which set it kept, at what share of full scale). */
+  private lastFrame: {
+    n: number;
+    mode: string;
+    kept: number;
+    s: number;
+    side: string;
+    hang: string;
+  } | null = null;
+
+  /** The Co-pilot's bubble on screen, for a line (estimated; the DOM sizes it), with the portrait. */
+  private bubbleBox(line: CopilotLine | null): Box {
+    const left = COPILOT_LEFT + COPILOT_SIZE + 12;
+    const w = Math.min(370, this.W - 140);
+    const bottom = this.H - copilotBottom(this.chrome) - 4;
+    let h = COPILOT_SIZE - 8;
+    if (line) {
+      const lines = Math.ceil(line.text.length / 44);
+      h = Math.max(
+        h,
+        44 + lines * 19 + (line.chips.length ? 44 : 0) + (line.bars ? 48 : 0),
+      );
+    }
+    return { x0: 0, y0: bottom - h, x1: left + w, y1: this.H };
+  }
+
+  /**
+   * Frame Waypoint `n`'s star system: the Waypoint sits left of centre and a
+   * little low, and the scale is the largest that keeps its neighbours and
+   * the sun in the clear area: under the HUD, above the bottom row, off the
+   * Co-pilot's bubble, the black hole and the card (or, behind a Debrief,
+   * left of the panel). If nothing fits, the sun, then the neighbours, are
+   * let go.
+   */
+  private frameView(
+    n: number,
+    mode: 'map' | 'debrief',
+    line: CopilotLine | null,
+  ): Camera & { side: 'right' | 'left'; hang: CardHang } {
+    const w = waypoint(n);
+    const sector = SECTORS[w.sector];
+    const list = sector.waypoints;
+    const W = this.W;
+    const H = this.H;
+    const vc = this.viewCentre();
+    const sMax = this.systemScale();
+    const sMin = mode === 'debrief' ? this.systemFloor() : sMax * 0.6;
+    const bub = this.bubbleBox(line);
+    const top = HUD_H + 26;
+    const bottom = H - (this.chrome ? 54 : 14);
+    const right =
+      mode === 'debrief' ? debriefBox(W, this.chrome).left - 18 : W - 14;
+    const area: Box = { x0: 14, y0: top, x1: right, y1: bottom };
+    const hole: Box = { x0: W - 118, y0: H - 124, x1: W, y1: H };
+    const moon = this.ui.profile.detour?.waypoint === n;
+    const near = (k: number) =>
+      list.filter((x) => x !== w && Math.abs(x.index - w.index) <= k);
+    const sun = { x: sector.x, y: sector.y, sun: true };
+    const px0 = mode === 'debrief' ? right * 0.5 : W * 0.41;
+    const py0 =
+      mode === 'debrief' ? (top + bub.y0) / 2 : top + (bottom - top) * 0.55;
+    const cands: { x: number; y: number }[] = [];
+    for (let i = -5; i <= 5; i++)
+      for (let j = -5; j <= 5; j++)
+        cands.push({
+          x: px0 + i * (mode === 'debrief' ? right * 0.07 : W * 0.04),
+          y: py0 + j * H * 0.045,
+        });
+    cands.sort(
+      (a, b) =>
+        Math.hypot(a.x - px0, (a.y - py0) * 1.4) -
+        Math.hypot(b.x - px0, (b.y - py0) * 1.4),
+    );
+    const fits = (
+      P: { x: number; y: number },
+      s: number,
+      pts: { x: number; y: number; sun?: boolean }[],
+      side: 'right' | 'left',
+      hang: CardHang,
+    ): boolean => {
+      const r = w.radius * s;
+      const self: Box = {
+        x0: P.x - Math.max(r, 44),
+        y0: P.y - r - (moon ? 58 : 22),
+        x1: P.x + Math.max(r, 44),
+        y1: P.y + r + 34,
+      };
+      if (!inside(self, area) || overlaps(self, bub) || overlaps(self, hole))
+        return false;
+      let card: Box | null = null;
+      if (mode === 'map') {
+        const gap = Math.max(r * 1.75, 26) + 22;
+        const cy0 = Math.max(
+          HUD_H + 10,
+          Math.min(this.cardFloor() - CARD_H, P.y - CARD_H * HANG[hang]),
+        );
+        const cx0 = side === 'right' ? P.x + gap - 10 : P.x - gap - CARD_W - 10;
+        card = { x0: cx0, y0: cy0, x1: cx0 + CARD_W + 20, y1: cy0 + CARD_H };
+        if (card.x0 < 4 || card.x1 > W - 4 || overlaps(card, bub)) return false;
+      }
+      for (const p of pts) {
+        const qx = P.x + (p.x - w.x) * s;
+        const qy = P.y + (p.y - w.y) * s;
+        const rr = p.sun ? 34 : 16 * s;
+        const b: Box = p.sun
+          ? { x0: qx - rr, y0: qy - rr, x1: qx + rr, y1: qy + rr }
+          : { x0: qx - 42, y0: qy - rr - 4, x1: qx + 42, y1: qy + rr + 32 };
+        if (!inside(b, area) || overlaps(b, bub) || overlaps(b, hole))
+          return false;
+        if (card && overlaps(b, card)) return false;
+      }
+      return true;
+    };
+    // What must be clear, most first: the whole system, then fewer.
+    const sets: { x: number; y: number; sun?: boolean }[][] = [
+      [sun, ...near(99)],
+      [sun, ...near(2)],
+      [sun, ...near(1)],
+      near(1),
+      [],
+    ];
+    const cam = (P: { x: number; y: number }, s: number): Camera => ({
+      x: w.x - (P.x - vc.x) / s,
+      y: w.y - (P.y - vc.y) / s,
+      s,
+    });
+    const sides =
+      mode === 'map' ? (['right', 'left'] as const) : (['right'] as const);
+    const hangs: CardHang[] = mode === 'map' ? ['mid', 'low', 'high'] : ['mid'];
+    for (const [k, pts] of sets.entries())
+      for (let s = sMax; s >= sMin * 0.999; s *= 0.94)
+        for (const P of cands)
+          for (const side of sides)
+            for (const hang of hangs)
+              if (fits(P, s, pts, side, hang)) {
+                this.lastFrame = { n, mode, kept: k, s: s / sMax, side, hang };
+                return { ...cam(P, s), side, hang };
+              }
+    this.lastFrame = {
+      n,
+      mode,
+      kept: -1,
+      s: sMin / sMax,
+      side: 'right',
+      hang: 'mid',
+    };
+    return { ...cam({ x: px0, y: py0 }, sMin), side: 'right', hang: 'mid' };
+  }
+
+  /**
+   * Which side of its Waypoint the card goes, as the framing chose it (the
+   * card the Card component pins). Cached per Waypoint, window and line.
+   */
+  cardPlace(n: number): { side: 'right' | 'left'; hang: number } {
+    const line = this.ui.copilot ?? this.ui.profile.copilot;
+    const key = `${n}|${this.W}x${this.H}|${line?.text ?? ''}`;
+    if (this.cardCache?.key !== key) {
+      const f = this.frameView(n, 'map', line);
+      this.cardCache = { key, side: f.side, hang: HANG[f.hang] };
+    }
+    return this.cardCache;
+  }
+  private cardCache: {
+    key: string;
+    side: 'right' | 'left';
+    hang: number;
+  } | null = null;
   galaxyView(sector: number): Camera {
     const s = SECTORS[sector];
     const k = 0.12;
@@ -1059,14 +1317,24 @@ export class GalaxyScene {
       s: this.galaxyScale(),
     };
   }
-  systemView(n: number): Camera {
-    const w = waypoint(n);
-    return { x: w.x, y: w.y, s: this.systemScale() };
+  /** The star system framed on Waypoint `n`, for the map (the card and the bubble beside it). */
+  systemView(n: number, line?: CopilotLine | null): Camera {
+    const { x, y, s } = this.frameView(
+      n,
+      'map',
+      line === undefined ? (this.ui.copilot ?? this.ui.profile.copilot) : line,
+    );
+    return { x, y, s };
+  }
+  /** The star system framed on Waypoint `n` in the clear area left of a Debrief panel. */
+  debriefView(n: number, line: CopilotLine | null): Camera {
+    const { x, y, s } = this.frameView(n, 'debrief', line);
+    return { x, y, s };
   }
   /** 0 at galaxy zoom, 1 at system zoom. */
   zoomMix(s = this.camera.s): number {
     const g = Math.log(this.galaxyScale());
-    const y = Math.log(this.systemScale());
+    const y = Math.log(this.systemFloor());
     return clamp01((Math.log(s) - g) / (y - g));
   }
 
@@ -1127,8 +1395,13 @@ export class GalaxyScene {
     if (this.destroyed) return;
     this.raf = requestAnimationFrame(this.loop);
     const t0 = performance.now();
-    const interval = now - this.last;
-    this.last = now;
+    // The frame's time is its rAF timestamp, except the first one after a
+    // long task at load, whose timestamp is from before it: that would read
+    // as a 100 ms frame the eye never saw.
+    const at = Math.max(now, this.lastCallback);
+    this.lastCallback = t0;
+    const interval = at - this.last;
+    this.last = at;
     this.meter.push(now, interval, this.lastWork);
     this.prevCamera = copyCamera(this.camera);
     this.transitions.step(t0, interval, this.lastWork);
@@ -1301,7 +1574,11 @@ export class GalaxyScene {
       if (b.pop !== undefined && b.pop < 1) {
         b.pop = Math.min(1, b.pop + dt / 600);
         const e = b.pop;
-        b.root.scale.set(e < 1 ? 0.4 + 0.6 * ease.outCubic(e) + 0.25 * Math.sin(Math.PI * e) : 1);
+        b.root.scale.set(
+          e < 1
+            ? 0.4 + 0.6 * ease.outCubic(e) + 0.25 * Math.sin(Math.PI * e)
+            : 1,
+        );
         b.root.alpha = wa * Math.min(1, e * 2.5);
       }
       b.root.position.set(
@@ -1410,14 +1687,13 @@ export class GalaxyScene {
       bh.root.position.set(px, py);
       bh.root.scale.set(
         bhs *
-          (1 +
-            3 * smoothstep(0, 0.55, k) +
-            75 * smoothstep(0.45, 1, k) ** 2),
+          (1 + 3 * smoothstep(0, 0.55, k) + 75 * smoothstep(0.45, 1, k) ** 2),
       );
       this.holeSpin += k * k * (dt / 1000) * 14;
       bh.discA.rotation += this.holeSpin;
       bh.discB.rotation += this.holeSpin * 1.4;
-      const disc = 1 - smoothstep(0.5, 0.72, k);
+      // The disc fades late, as the swirl inside the hole takes over.
+      const disc = 1 - smoothstep(0.55, 0.9, k);
       bh.discA.alpha = Math.min(1, 1 + 0.6 * smoothstep(0, 0.4, k)) * disc;
       bh.discB.alpha = 0.8 * disc;
       bh.ring.alpha = 1 - smoothstep(0.55, 0.8, k);
@@ -1475,28 +1751,58 @@ export class GalaxyScene {
     });
   }
 
-  /** The opening: the galaxy, then the ship flies itself to the next thing to do. About 2 s, unskippable. */
   /**
-   * Draw every label and sprite once, invisibly, so their textures reach the
-   * GPU now and not as a hitch mid-flight.
+   * Draw everything once, nearly invisible: every node of the scene shown at
+   * once, and every texture painted at load on a sprite of its own. Each
+   * texture reaches the GPU, every Text is rasterised and each shader and
+   * blend mode is compiled now, at load, not as a hitch in the first flight
+   * that shows it. Called at load and after the content is rebuilt.
    */
-  private warm(): void {
+  private warmAll(): void {
     const app = this.app;
     if (!app) return;
-    const hidden: Container[] = [];
-    for (const c of this.labelLayer.children) {
-      if (!c.visible) hidden.push(c);
+    const saved: { c: Container; visible: boolean; alpha: number }[] = [];
+    const walk = (c: Container) => {
+      saved.push({ c, visible: c.visible, alpha: c.alpha });
       c.visible = true;
+      if (c.alpha <= 0) c.alpha = 1;
+      for (const ch of c.children) walk(ch as Container);
+    };
+    const extra = new Container();
+    for (const t of [
+      ...Object.values(this.tex),
+      ...this.planetTex,
+      ...this.ringTex,
+    ]) {
+      const sp = new Sprite(t);
+      sp.width = 8;
+      sp.height = 8;
+      extra.addChild(sp);
+      const add = new Sprite(t);
+      add.width = 8;
+      add.height = 8;
+      add.blendMode = 'add' as BLEND_MODES;
+      extra.addChild(add);
     }
-    const alpha = this.labelLayer.alpha;
-    this.labelLayer.alpha = 0.001;
+    app.stage.addChild(extra);
+    walk(app.stage);
+    const stageAlpha = app.stage.alpha;
+    app.stage.alpha = 0.002;
     app.render();
-    this.labelLayer.alpha = alpha;
-    for (const c of hidden) c.visible = false;
+    // Wait here, at load, for the GPU to take it all in, so the first frames
+    // that show don't wait on it.
+    (app.renderer as unknown as { gl?: WebGLRenderingContext }).gl?.finish();
+    app.stage.alpha = stageAlpha;
+    for (const { c, visible, alpha } of saved) {
+      c.visible = visible;
+      c.alpha = alpha;
+    }
+    app.stage.removeChild(extra);
+    extra.destroy({ children: true });
   }
 
+  /** The opening: from the stars, the ship flies itself from the galaxy to the next thing to do. About 2 s, unskippable. */
   async opening(): Promise<void> {
-    this.warm();
     const ui = this.ui;
     const start = this.galaxyView(ui.sector);
     start.x = GALAXY_BOUNDS.cx;
@@ -1504,16 +1810,15 @@ export class GalaxyScene {
     start.s = this.galaxyScale() * 0.8;
     this.camera = start;
     this.prevCamera = copyCamera(start);
-    this.fadeAlpha = 1;
+    // The stars show from the first frame, the galaxy rising out of them.
+    this.fadeAlpha = 0.6;
     const target = this.systemView(ui.profile.current);
     await this.transitions.sequence('opening', async (alive) => {
-      // A few black frames first, so the GPU's first uploads don't land in the flight.
-      if (!(await this.transitions.hold('preroll', 180)) || !alive()) return;
       const path = flightPath(start, target, this.W, 1.25);
-      const ok = await this.transitions.tween('opening-zoom', 2000, (t) => {
-        this.fadeAlpha = 1 - smoothstep(0, 0.22, t);
-        const k = clamp01((t - 0.12) / 0.88);
-        this.camera = path(ease.inOutCubic(k));
+      const ok = await this.transitions.tween('opening-zoom', 1800, (t) => {
+        this.fadeAlpha = 0.6 * (1 - smoothstep(0, 0.3, t));
+        // Already moving from the first frame, slow at first.
+        this.camera = path(ease.inOutCubic(t));
       });
       if (!ok || !alive()) return;
       this.set({
@@ -1527,7 +1832,7 @@ export class GalaxyScene {
         return;
       }
       this.say(ui.profile.copilot);
-      await this.transitions.hold('panel-in', 330);
+      await this.transitions.hold('panel-in', 150);
     });
   }
 
@@ -1536,7 +1841,7 @@ export class GalaxyScene {
     const ev = this.ui.profile.sectorOpens;
     if (!ev) return;
     this.say(this.ui.profile.copilot);
-    if (!(await this.transitions.hold('panel-in', 330)) || !alive()) return;
+    if (!(await this.transitions.hold('panel-in', 220)) || !alive()) return;
     // The Star arrives on the Waypoint and in the gauge.
     const override = { ...this.ui.starOverride };
     delete override[ev.gain.waypoint];
@@ -1547,16 +1852,16 @@ export class GalaxyScene {
       this.refreshWaypointLabel(wv);
     }
     this.set({ gauge: { ...this.gaugeFor(this.ui), charged: true } });
-    if (!(await this.transitions.hold('gate-charge', 1100)) || !alive()) return;
+    if (!(await this.transitions.hold('gate-charge', 800)) || !alive()) return;
+    // The flight. The bubble and the card go as the ship pulls away; the new
+    // system lights up as the ship approaches.
     this.set({ copilot: null, cardShown: false });
-    if (!(await this.transitions.hold('panel-out', 220)) || !alive()) return;
-    // The flight. The new system lights up as the ship approaches.
     const target = SECTORS[ev.sector].waypoints[0].n;
-    const to = this.systemView(target);
+    const to = this.systemView(target, ev.arrival);
     let lit = false;
     const from = copyCamera(this.camera);
     const path = jumpPath(from, to, this.jumpScale());
-    const ok = await this.transitions.tween('sector-flight', 1800, (t) => {
+    const ok = await this.transitions.tween('sector-flight', 1700, (t) => {
       this.camera = path(t);
       if (!lit && t > 0.42) {
         lit = true;
@@ -1572,7 +1877,7 @@ export class GalaxyScene {
       gauge: this.gaugeFor(this.ui),
     });
     this.say(ev.arrival);
-    await this.transitions.hold('panel-in', 330);
+    await this.transitions.hold('panel-in', 150);
   }
 
   /** A hidden Sector opens: its star and first Waypoint light up with a pulse. */
@@ -1609,21 +1914,31 @@ export class GalaxyScene {
     }
   }
 
+  /**
+   * What is open changed: redraw only the routes (a few Graphics) and
+   * refresh the labels in place. Rebuilding the content would make every
+   * label's texture again: a hitch mid-moment.
+   */
   private redrawRoutes(): void {
-    // Simplest: rebuild content keeps the camera and state; labels re-made. Cheap enough for a one-off moment.
-    const lits = this.systems.map((v) => v.lit);
-    const wlits = this.waypoints.map((v) => v.lit);
-    const moonAngle = this.moon?.angle;
-    this.buildContent();
-    for (const [i, v] of this.systems.entries()) {
-      v.lit = lits[i];
-      this.applySystemLook(v);
+    this.drawGalaxyRoute();
+    for (const v of this.systems) {
+      this.drawSystemRoute(v.route, v.sector, false);
+      this.refreshSystemLabel(v);
     }
-    for (const [i, v] of this.waypoints.entries()) {
-      v.lit = wlits[i];
-      this.applyWaypointLook(v);
+    for (const v of this.waypoints) this.refreshWaypointLabel(v);
+  }
+
+  /** The moon's Run marks, in place: the done ones filled. */
+  private refreshMoonPips(): void {
+    const d = this.ui.profile.detour;
+    if (!d || !this.moon) return;
+    for (const [i, p] of this.moon.pips.entries()) {
+      const done = i < d.runsDone;
+      p.texture = done ? this.tex.disc : this.tex.ring;
+      p.scale.set(done ? 7 / 64 : 8.5 / 128);
+      p.tint = done ? 0xe9d5ff : 0xa78bfa;
+      p.alpha = done ? 1 : 0.8;
     }
-    if (this.moon && moonAngle !== undefined) this.moon.angle = moonAngle;
   }
 
   say(line: CopilotLine | null): void {
@@ -1648,10 +1963,10 @@ export class GalaxyScene {
       const to = this.systemView(n);
       const ok =
         name === 'glide'
-          ? await this.fly('glide-move', to, 620, 1.0, ease.inOutSine)
+          ? await this.fly('glide-move', to, GLIDE_MS, 1.0, ease.inOutSine)
           : name === 'zoom-in'
-            ? await this.fly('zoom-in-move', to, 1000, 1.2)
-            : await this.jump('sector-flight-move', to, 1500);
+            ? await this.fly('zoom-in-move', to, ZOOM_MS, 1.2)
+            : await this.jump('sector-flight-move', to, 1200);
       if (!ok || !alive()) return;
       this.set({
         zoom: 'system',
@@ -1659,7 +1974,24 @@ export class GalaxyScene {
         waypoint: n,
         cardShown: true,
       });
-      await this.transitions.hold('panel-in', 300);
+      await this.transitions.hold('panel-in', name === 'glide' ? 70 : 120);
+    });
+  }
+
+  /** After a drag, the view eases back to where it was. */
+  private panBack(to: Camera): Promise<boolean> {
+    const from = copyCamera(this.camera);
+    if (Math.hypot(from.x - to.x, from.y - to.y) * to.s < 1)
+      return Promise.resolve(true);
+    return this.transitions.sequence('pan-back', async () => {
+      await this.transitions.tween('pan-back-move', 380, (t) => {
+        const e = ease.outCubic(t);
+        this.camera = {
+          x: from.x + (to.x - from.x) * e,
+          y: from.y + (to.y - from.y) * e,
+          s: to.s,
+        };
+      });
     });
   }
 
@@ -1678,12 +2010,12 @@ export class GalaxyScene {
       const ok = await this.fly(
         'zoom-out-move',
         this.galaxyView(this.ui.sector),
-        1000,
+        ZOOM_MS,
         1.2,
       );
       if (!ok || !alive()) return;
       this.set({ zoom: 'galaxy', cardShown: true });
-      await this.transitions.hold('panel-in', 300);
+      await this.transitions.hold('panel-in', 120);
     });
     return true;
   }
@@ -1697,13 +2029,13 @@ export class GalaxyScene {
       const ok = await this.fly(
         'glide-galaxy-move',
         this.galaxyView(i),
-        520,
+        GLIDE_MS,
         1.0,
         ease.inOutSine,
       );
       if (!ok || !alive()) return;
       this.set({ cardShown: true });
-      await this.transitions.hold('panel-in', 300);
+      await this.transitions.hold('panel-in', 70);
     });
     return true;
   }
@@ -1786,10 +2118,10 @@ export class GalaxyScene {
     const to = this.systemView(n);
     const ok =
       fromZoom === 'galaxy'
-        ? await this.fly('zoom-in-move', to, 1000, 1.2)
+        ? await this.fly('zoom-in-move', to, ZOOM_MS, 1.2)
         : sameSystem
-          ? await this.fly('glide-move', to, 620, 1.0, ease.inOutSine)
-          : await this.jump('sector-flight-move', to, 1500);
+          ? await this.fly('glide-move', to, GLIDE_MS, 1.0, ease.inOutSine)
+          : await this.jump('sector-flight-move', to, 1200);
     if (!ok) return false;
     this.set({
       zoom: 'system',
@@ -1866,9 +2198,9 @@ export class GalaxyScene {
   }
 
   /** Park the camera at Waypoint `n`, at system zoom, with no flight (back from a Run). */
-  parkAt(n: number): void {
+  parkAt(n: number, view?: Camera): void {
     const w = waypoint(n);
-    this.camera = this.systemView(n);
+    this.camera = view ?? this.systemView(n);
     this.prevCamera = copyCamera(this.camera);
     this.set({ zoom: 'system', sector: w.sector, waypoint: n });
   }
@@ -1927,7 +2259,7 @@ export class GalaxyScene {
     const d = this.ui.profile.detour;
     if (!d) return;
     this.set({ profile: { ...this.ui.profile, detour: { ...d, runsDone } } });
-    this.redrawRoutes();
+    this.refreshMoonPips();
   }
 
   /** The Detour is passed: the moon spirals out and away, and the Waypoint gets its badge. */
@@ -1936,7 +2268,7 @@ export class GalaxyScene {
     if (!d || !this.moon) return true;
     const w = waypoint(d.waypoint);
     this.moonLeave = 0;
-    const ok = await this.transitions.tween(name, 1500, (t) => {
+    const ok = await this.transitions.tween(name, 1100, (t) => {
       this.moonLeave = ease.inOutSine(t);
     });
     if (!ok) return false;
@@ -1951,7 +2283,16 @@ export class GalaxyScene {
         ],
       },
     });
-    this.redrawRoutes();
+    // The moon is gone: take its sprites down, and pin the badge.
+    if (this.moon) {
+      const m = this.moon;
+      for (const c of [m.root, m.glow, m.body, m.label, ...m.pips]) {
+        c.parent?.removeChild(c);
+        c.destroy({ children: true });
+      }
+      this.moon = null;
+    }
+    this.buildBadge(w, `${d.key} fixed`);
     const badge = this.badges.find((b) => b.w.n === w.n);
     if (badge) badge.pop = 0;
     this.pulseAt(w.x, w.y, 0x34d399, 300);
@@ -1973,7 +2314,11 @@ export class GalaxyScene {
   }
 
   /** A transition the journey names, on the shared runner (its lock, its stats). */
-  tween(name: string, ms: number, update: (t: number) => void): Promise<boolean> {
+  tween(
+    name: string,
+    ms: number,
+    update: (t: number) => void,
+  ): Promise<boolean> {
     return this.transitions.tween(name, ms, update);
   }
 
@@ -2145,10 +2490,14 @@ export class GalaxyScene {
       const dy = e.clientY - this.drag.y;
       if (!this.drag.moved && Math.hypot(dx, dy) > 5) this.drag.moved = true;
       if (this.drag.moved && !this.transitions.busy) {
+        // A rubber band: the view follows the hand less and less, so it
+        // never pans off into empty space, and springs back on release.
+        const R = Math.min(this.W, this.H) * 0.22;
+        const band = (d: number) => R * Math.tanh(d / R);
         this.camera = {
           ...this.drag.cam,
-          x: this.drag.cam.x - dx / this.camera.s,
-          y: this.drag.cam.y - dy / this.camera.s,
+          x: this.drag.cam.x - band(dx) / this.camera.s,
+          y: this.drag.cam.y - band(dy) / this.camera.s,
         };
         this.canvas.style.cursor = 'grabbing';
       }
@@ -2165,7 +2514,11 @@ export class GalaxyScene {
     this.drag = null;
     if (!drag) return;
     this.canvas.style.cursor = 'grab';
-    if (drag.moved || this.transitions.busy) return;
+    if (drag.moved) {
+      if (!this.transitions.busy) void this.panBack(drag.cam);
+      return;
+    }
+    if (this.transitions.busy) return;
     const hit = this.hitTest(e.clientX, e.clientY);
     if (!hit) return;
     if (hit.kind === 'blackhole') this.freeFlight();
@@ -2211,6 +2564,8 @@ export class GalaxyScene {
         renderer: this.app?.renderer.name,
       }),
       frames: () => this.meter.stats(),
+      /** How the last star-system framing went: 0 kept the whole system clear, 1 two either side, 2 one, 3 no sun, 4 nothing. */
+      lastFrame: () => this.lastFrame,
       transitionStats: () => [...this.transitions.records],
       /** Screenshots only: play every transition `k` times slower (frame stats then mean nothing). */
       slowmo: (k: number) => {

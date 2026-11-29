@@ -1,4 +1,4 @@
-# Galaxy Map journey prototype (#199), parts 1 and 2
+# Galaxy Map journey prototype (#199), parts 1 and 2, and the play-check fixes
 
 Throwaway. It lives on `prototype/galaxy-map-journey` and is never merged. It answers whether the star map from [#194](https://github.com/k-electron/astro-type/issues/194) looks and feels right when it moves.
 
@@ -22,9 +22,27 @@ Windows from 1280×800 up are the target. Narrower ones aren't.
 
 - **Enter** presses the Co-pilot's first chip. **Esc** zooms out. **←/→ (↑/↓)** move between Waypoints, or between star systems at galaxy zoom.
 - **Space** zooms in at galaxy zoom. This is a prototype addition, because #194 gives the keyboard no zoom-in.
-- **Mouse:** click selects (click the selected system to fly in), scroll zooms, drag pans. Click the black hole for Free Flight.
+- **Mouse:** click selects (click the selected system to fly in), scroll zooms (one step between the two zoom levels), drag pans on a rubber band (the view follows the hand less and less, so it never reaches empty space) and eases back when you let go. Click the black hole for Free Flight.
 - **Scenario switcher:** **Shift+←/→** or **[ ]**. Plain arrows already move on the map, so the switcher can't use them. You can also use the pill's buttons.
-- While any transition plays, keys, clicks and scrolls are dropped, never queued, whatever place shows (the Run included). `__galaxy.state().droppedKeys` counts them.
+- While any transition plays, keys, clicks and scrolls are dropped, never queued, whatever place shows (the Run included). `__galaxy.state().droppedKeys` counts them. The lock starts the moment the game moves (a Run's last key), not on the frame its transition starts, so no key slips in between.
+
+## How long each move holds the input
+
+Measured with real keys and clicks on a real GPU (headed Chromium, ANGLE Metal), from the input to the first frame that takes keys again, the same at 1280×800 and 1920×1080:
+
+| Move | Lock |
+|---|---|
+| Step between Waypoints (arrow) | ~0.52 s |
+| Zoom between galaxy and star system | ~0.97 s |
+| Enter (or Fly, or a Debrief chip) → Run | ~0.89 s: one flight from wherever the camera is, the deck forming as it lands |
+| A Run's last key → Debrief, Enter live | ~1.16 s: the pull-back, the panel and the Stars overlap; the Stars and Credits flying into the HUD carry on after (they hold no lock) |
+| Pause / Resume | ~0.32 s |
+| Pause → Back to the map | ~0.83 s |
+| Hangar in / out | ~0.80 / ~0.90 s |
+| Analytics in / out | ~0.84 / ~0.76 s |
+| Free Flight in / out | ~0.84 / ~0.85 s; Start → Run ~0.55 s |
+| The opening | ~1.95 s, starting from the stars |
+| A Sector opening after the opening (`sector-opens`) | ~2.9 s more, one big moment |
 
 ## Part 2: the places beyond the map
 
@@ -38,6 +56,14 @@ Every place runs on the prototype's own **real Game** (`protoGame.ts`): `createG
 | **Hangar** (a turn into the ship's bay; the real Hangar inside) | HUD **Hangar** | Esc or its **Back to Galaxy Map** |
 | **Analytics** (the dashboard rises out of the console; today's real Analytics) | HUD **Analytics** | Esc or its **Back to Galaxy Map** |
 | **Free Flight** (a fall into the black hole; the real Free Flight screen) | Click the black hole | Esc or its **Back to Galaxy Map**; **Start Free Flight** forms the deck around your text, and its Debrief is a practice one (no Stars) |
+
+**What each place shows while it leaves.** A leaving place's real screens render from a frozen copy of the game's last snapshot (`journey.gameFor(layer)`), so the Hangar's and Analytics' Back buttons keep saying the map's name through their exit, and an abandoned Run's letters and score don't snap to 0 while it fades. The same view of the game calls a Waypoint Run by its Waypoint ("Q and P · Top row") and a Detour Run by its Detour ("E Detour · Run 4 of 5") over the Run and in the Pause Menu, though both fly a Free Flight Stage.
+
+**Credits.** One source: a scenario's Credits are set in the real game too (a Backup import of the same Profile with that number), so the Hangar and the cargo agree; spending in the Hangar updates the cargo, and Credits that land from a Debrief are set in the real game.
+
+**Framing a star system.** The camera frames the selected Waypoint left of centre and a little low, at the largest scale that keeps the whole system (else the sun and two Waypoints either side, else one, else the neighbours) clear of the HUD, the Co-pilot's bubble, the black hole, the prototype's switcher and the card. The card goes right or left of its Waypoint, centred on it or hanging below or above it, whichever the framing found clear (`scene.cardPlace(n)`). Behind a Debrief, the system is framed in the clear area left of the panel. Closing the Debrief glides to the Waypoint the Co-pilot suggests next.
+
+**Smooth first times.** At load, every node of the scene and every texture painted at load are drawn once at alpha 0.002 and the GPU is waited on, so the first flight that shows a thing doesn't upload or compile it (`warmAll`). The AudioContext is made at load and only resumed on the first key (opening it on the first key cost ~90 ms in that flight). The Action Deck's PixiJS Application and the Flight Deck mount once the map is first fully at rest (no flyers either), unseen and inert, so neither the opening nor the first Run pays for them. The bay is painted at load. The map keeps drawing behind the Hangar's bay: a hidden map canvas let the rAF rate drop to 30 fps. Relabelling routes and labels when something opens redraws only what changed.
 
 The three Debrief scenarios open already at the star system (back from a Run). Their Runs are real too: the Waypoint's (or the Detour's) text played through a headless Game by the made-up beginner typist from `tests/shared/beginnerTypist`, so the keyboard and strips show real misses.
 
@@ -73,13 +99,14 @@ A live Run's Stars use the card's bars (90%; 95% and the 2 ★ WPM; 98% and the 
 
 ## Extending
 
-- **Add a transition:** write a method that runs `this.transitions.sequence('name', async (alive) => { ... })`. Inside it, chain `this.transitions.tween(name, ms, t => ...)`, `hold(name, ms)`, `this.fly(...)` or `this.jump(...)`, and return when a step resolves false. The lock holds for the whole sequence, and each named step records its frame stats.
+- **Add a transition:** write a method that runs `this.transitions.sequence('name', async (alive) => { ... })`. Inside it, chain `this.transitions.tween(name, ms, t => ...)`, `hold(name, ms)`, `this.fly(...)` or `this.jump(...)`, and return when a step resolves false. The lock holds for the whole sequence, and each named step records its frame stats. Run steps side by side (`Promise.all`) to overlap them. `transitions.free(name, ms, t => ...)` is a tween that holds no lock (something still settling once the place is live).
 - **Dim the map under a panel:** `scene.dimTo(0.6, 330)`. The dim sits above the map and labels, below the black hole, the Co-pilot portrait and the DOM overlays.
 - **Add Debrief scenarios:** add entries to `SCENARIOS` in `scenarios.ts`.
 - **Debug API**, on `window.__galaxy`:
   - **Scenarios:** `scenarios`, `setScenario(name)`.
   - **State:** `state()` gives scenario, zoom, sector, Waypoint, camera, zoomMix, busy, running transition names, the Co-pilot line and chips, droppedKeys, viewport and renderer.
-  - **Frame stats:** `frames()` is the 2 s meter. `transitionStats()` gives each transition's frames and the worst and p95 interval and work, with `worstAtMs`. `resetTransitionStats()` clears them.
+  - **Frame stats:** `frames()` is the 2 s meter. `transitionStats()` gives each transition's frames and the worst and p95 interval and work, with `worstAtMs` and `head` (its first ten frame intervals). `resetTransitionStats()` clears them. A frame's time is its rAF timestamp, except the first after a long task at load, whose timestamp is stale (it read as a 100 ms first frame of the opening that the eye never saw).
+  - **Framing:** `lastFrame()` says how the last star-system framing went (`kept`: 0 the whole system clear, 1 two Waypoints either side, 2 one, 3 no sun, 4 nothing; `s` the share of full scale; the card's `side` and `hang`).
   - **Actions:** `zoomIn()`, `zoomOut()`, `glideTo(n)`, `selectSystem(i)`, `move(±1)`, `pressChip(i)`, `freeFlight()`, `dimTo(a, ms)`.
   - **Part 2 places:** `place()` (map, run, pause, debrief, hangar, analytics, free-flight), `game()` (the real Game's screen, phase, letters typed, Run Time, whether the clock is held), `debrief()` (the panel's model).
   - **Part 2 transitions:** `fly(n?, 'waypoint'|'detour')` (Waypoint → Run), `autoType({ wpm, miss })` (types the Run as key events; resolves when it ends), `pause()`, `resume()`, `abandon()` (Pause → map), `closeDebrief()`, `openHangar()`, `openAnalytics()`, `openFreeFlight()`, `launchFreeFlight()` (presses the real Start button), `closePlace()` (the real Back button's move), `mute(bool)`, `sounds()`.

@@ -14,11 +14,17 @@
  * its frame times under its name, and the camera never cuts. DOM layers move
  * by inline styles written each frame from the tweens, never by React.
  */
+import type { Game, GameState } from '../../game/game';
 import type { DebriefResult } from '../../game/run';
 import type { Screen } from '../../game/machine';
 import { roundDown } from '../roundDown';
-import { clamp01, ease, smoothstep } from './camera';
-import { COPILOT_LEFT, COPILOT_SIZE, type GalaxyScene, HUD_H } from './GalaxyScene';
+import { type Camera, clamp01, ease, flightPath, smoothstep } from './camera';
+import {
+  COPILOT_LEFT,
+  COPILOT_SIZE,
+  type GalaxyScene,
+  HUD_H,
+} from './GalaxyScene';
 import { SECTORS, waypoint } from './path';
 import {
   detourText,
@@ -83,6 +89,8 @@ export interface JourneyUi {
   muted: boolean;
   /** Set once the real game exists (the places render from it). */
   ready: boolean;
+  /** The Flight Deck is mounted, unseen (after the first opening, while the map is idle). */
+  warm: boolean;
 }
 
 type RunMode = 'waypoint' | 'detour' | 'free';
@@ -95,8 +103,37 @@ interface RunContext {
 const DETOUR_HISTORY = [84, 88, 91, 93];
 const DETOUR_PASS = 95;
 const DETOUR_BONUS = 150;
-const FORM_MS = 360;
-const PANEL_MS = 330;
+/** The deck forming around the text. */
+const FORM_MS = 320;
+/** Where in the dive the deck starts forming. */
+const FORM_AT = 0.66;
+/** A panel coming in (about a third of a second) and going. */
+const PANEL_MS = 280;
+const PANEL_OUT_MS = 240;
+/** The dive into a Waypoint on screen, and from further (another system, the galaxy). */
+const DIVE_MS = 760;
+const DIVE_FAR_MS = 880;
+/** How far the dive zooms into the planet. */
+const DIVE_ZOOM = 36;
+/** The pull-back out of a Run to the Debrief, and out of an abandoned one. */
+const RUN_OUT_MS = 760;
+const ABANDON_MS = 700;
+/** Closing the Debrief: the glide to the Waypoint the Co-pilot suggests. */
+const CLOSE_GLIDE_MS = 560;
+/** The turn into the bay, the dashboard rising and sinking, the fall into the hole and the climb out. */
+const TURN_MS = 680;
+const RISE_MS = 780;
+const SINK_MS = 640;
+const FALL_MS = 800;
+const RISE_HOLE_MS = 720;
+
+/** The places whose real screens render from the game (each can be frozen as it leaves). */
+export type PlaceLayer =
+  | 'run'
+  | 'pause'
+  | 'hangar'
+  | 'analytics'
+  | 'free-flight';
 
 const MAP_SCREENS: Screen[] = ['academy-home', 'galaxy-map'];
 
@@ -112,6 +149,7 @@ export class Journey {
     debrief: null,
     muted: false,
     ready: false,
+    warm: false,
   };
   private listeners = new Set<() => void>();
   private els = new Map<string, HTMLElement>();
@@ -125,6 +163,16 @@ export class Journey {
   private debriefId = 0;
   private stopGame: (() => void) | null = null;
   private generation = 0;
+  /** The game's snapshot before its last change (what a leaving place still shows). */
+  private lastState: GameState;
+  /** A leaving place keeps showing what it showed (its Back button, a paused Run's letters) until its exit ends. */
+  private frozen = new Map<PlaceLayer, GameState>();
+  private views = new Map<PlaceLayer, Game>();
+  private viewListeners = new Set<() => void>();
+  private labelled = new WeakMap<GameState, GameState>();
+  /** What a Waypoint or Detour Run is called over the Run (it flies a Free Flight Stage). */
+  private runLabel: { text: string; title: string; subtitle: string } | null =
+    null;
 
   constructor(
     readonly scene: GalaxyScene,
@@ -133,11 +181,9 @@ export class Journey {
     this.proto = proto;
     proto.game.send({ type: 'OPEN_GALAXY_MAP' });
     this.screen = proto.game.getState().screen;
+    this.lastState = proto.game.getState();
     this.stopGame = proto.game.subscribe(this.onGame);
     this.ui = { ...this.ui, ready: true };
-    // The Action Deck's PixiJS Application starts now, off the page, so the
-    // first Run doesn't pay for it mid-flight.
-    getDeckSession({ game: proto.game, onFrame: proto.onFrame });
     scene.hooks = {
       launch: (n, mode) => this.launch(n, mode),
       closeDebrief: () => this.closeDebrief(),
@@ -185,7 +231,87 @@ export class Journey {
   getUi = (): JourneyUi => this.ui;
   private set(p: Partial<JourneyUi>): void {
     this.ui = { ...this.ui, ...p };
+    // The map's own buttons can't be reached (Tab, clicks) under a place.
+    const stage = this.els.get('stage');
+    if (stage)
+      stage.inert = !(this.ui.place === 'map' || this.ui.place === 'debrief');
     for (const l of this.listeners) l();
+  }
+
+  // ---------- What each place's real screen reads ----------
+
+  /**
+   * The game a place's real screens render from: the real one, except that a
+   * leaving place stays frozen on what it showed, and a Waypoint or Detour
+   * Run is called by its name (it flies a Free Flight Stage).
+   */
+  gameFor(layer: PlaceLayer): Game {
+    let view = this.views.get(layer);
+    if (!view) {
+      const real = this.proto.game;
+      view = new Proxy(real, {
+        get: (target, prop) => {
+          if (prop === 'getState') return () => this.viewState(layer);
+          if (prop === 'subscribe')
+            return (listener: () => void) => {
+              this.viewListeners.add(listener);
+              const off = target.subscribe(listener);
+              return () => {
+                off();
+                this.viewListeners.delete(listener);
+              };
+            };
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      this.views.set(layer, view);
+    }
+    return view;
+  }
+
+  private viewState(layer: PlaceLayer): GameState {
+    return this.labelOf(this.frozen.get(layer) ?? this.game.getState());
+  }
+
+  private labelOf(st: GameState): GameState {
+    const l = this.runLabel;
+    const stage = st.run.stage;
+    if (!l || stage.origin !== 'free-flight' || stage.sampleText !== l.text)
+      return st;
+    let view = this.labelled.get(st);
+    if (!view) {
+      view = {
+        ...st,
+        run: {
+          ...st.run,
+          stage: { ...stage, title: l.title, subtitle: l.subtitle },
+        },
+      };
+      this.labelled.set(st, view);
+    }
+    return view;
+  }
+
+  private freeze(layer: PlaceLayer, st: GameState): void {
+    this.frozen.set(layer, st);
+  }
+
+  private unfreeze(layer?: PlaceLayer): void {
+    if (layer) this.frozen.delete(layer);
+    else this.frozen.clear();
+    for (const l of [...this.viewListeners]) l();
+  }
+
+  /** The place leaving keeps what it shows until its exit has played. */
+  private freezeLeaving(from: Screen, to: Screen, before: GameState): void {
+    if (from === 'hangar') this.freeze('hangar', before);
+    else if (from === 'analytics') this.freeze('analytics', before);
+    else if (from === 'free-flight') this.freeze('free-flight', before);
+    else if (from === 'pause-menu') {
+      this.freeze('pause', before);
+      if (to !== 'flight-deck') this.freeze('run', before);
+    }
   }
 
   /** A stable callback ref that registers the element under `name`. */
@@ -241,21 +367,46 @@ export class Journey {
   }
 
   private onGame = (): void => {
-    const to = this.game.getState().screen;
+    const st = this.game.getState();
+    const before = this.lastState;
+    this.lastState = st;
+    // Spending in the Hangar: the cargo follows the real game's Credits.
+    if (
+      this.ui.place === 'hangar' &&
+      st.profile.totalCredits !== this.scene.ui.profile.credits
+    )
+      this.scene.addCredits(
+        st.profile.totalCredits - this.scene.ui.profile.credits,
+      );
+    const to = st.screen;
     if (to === this.screen) return;
+    const from = this.screen;
     this.screen = to;
+    this.freezeLeaving(from, to, before);
     if (this.driving > 0) return;
-    this.queue(() => this.route(to));
+    // The lock holds from this very moment (a Run's last key), not from the
+    // frame the transition starts on: no key slips in between.
+    const release = this.scene.transitions.reserve();
+    this.queue(() => this.route(to), release);
   };
 
-  private queue(fn: () => Promise<unknown>): void {
+  private queue(
+    fn: () => Promise<unknown>,
+    release: () => void = () => {},
+  ): void {
     const gen = this.generation;
     this.chain = this.chain
       .then(async () => {
         await this.scene.transitions.whenIdle();
-        if (gen === this.generation) await fn();
+        if (gen !== this.generation) return release();
+        const p = fn();
+        release();
+        await p;
       })
-      .catch((e) => console.error(e));
+      .catch((e) => {
+        release();
+        console.error(e);
+      });
   }
 
   /** The game's screen changed to `to`: play the way there from the place showing. */
@@ -299,8 +450,26 @@ export class Journey {
         ? detourText(detour.waypoint, detour.key)
         : waypointText(n);
     this.run = { mode: mode === 'detour' ? 'detour' : 'waypoint', n };
+    const w = waypoint(n);
+    this.runLabel =
+      mode === 'detour' && detour
+        ? {
+            text,
+            title: `${detour.key} Detour`,
+            subtitle: `Run ${detour.runsDone + 1} of ${detour.runs}`,
+          }
+        : {
+            text,
+            title: w.name,
+            subtitle:
+              w.name === SECTORS[w.sector].name
+                ? `Sector ${w.sector + 1} review`
+                : SECTORS[w.sector].name,
+          };
     this.ensureGame().hold(true);
     this.game.send({ type: 'LAUNCH_FREE_FLIGHT', text });
+    // The Stage keeps the text as the game checked it.
+    this.runLabel.text = this.game.getState().run.stage.sampleText;
   }
 
   openHangar(): void {
@@ -324,69 +493,103 @@ export class Journey {
 
   // ---------- Waypoint → Run ----------
 
-  /** Fly into the Waypoint as the Action Deck forms around the text. */
+  /**
+   * Fly into the Waypoint as the Action Deck forms around the text: one
+   * continuous flight from wherever the camera is (the map, another
+   * Waypoint, the galaxy, behind a Debrief), the deck forming as it ends.
+   */
   private async runIn(): Promise<void> {
-    const proto = this.ensureGame();
+    const proto = this.proto;
     proto.hold(true);
     const scene = this.scene;
     const n = this.run.n ?? scene.ui.waypoint;
+    const fromDebrief = this.ui.place === 'debrief';
+    this.unfreeze('run');
     await scene.transitions.sequence('run-in', async (alive) => {
-      if (this.ui.place === 'debrief') {
-        if (!(await this.debriefPanelOut(alive, true))) return;
-      }
       scene.patch({ cardShown: false });
       scene.say(null);
-      // Mount the Flight Deck first, unseen, so its first layout and draw
-      // don't land in the flight.
+      // The Flight Deck is already mounted, unseen: put it in place.
       this.set({ run: true, place: 'run' });
       await this.mounted('run', 'runText', 'runHud', 'runDeck');
       if (!alive()) return;
-      if (!(await scene.tween('run-in-mount', 60, () => {})) || !alive())
-        return;
-      if (scene.ui.zoom !== 'system' || scene.ui.waypoint !== n) {
-        if (!(await scene.goToInner(n)) || !alive()) return;
-        scene.patch({ cardShown: false });
-      }
-      // Where the text sits once formed, and where the planet is now.
+      this.resetRunLayer();
       this.style('run', { opacity: '1' });
-      const textEl = this.el('runText');
-      const box = textEl?.getBoundingClientRect();
-      const w = waypoint(n);
-      const from = { ...scene.camera };
-      const to = { x: w.x, y: w.y, s: from.s * 36 };
-      const dim0 = scene.dimNow;
-      sounds.whoosh(1000, 'in');
-      const ok = await scene.tween('run-in-dive', 1000, (t) => {
-        const e = t * t;
-        // The ship flies into the planet: scale in log space, so it accelerates.
-        const c = ease.inOutSine(clamp01(t / 0.5));
-        scene.camera = {
-          x: from.x + (to.x - from.x) * c,
-          y: from.y + (to.y - from.y) * c,
-          s: Math.exp(Math.log(from.s) + (Math.log(to.s) - Math.log(from.s)) * e),
-        };
-        const planet = scene.waypointOnScreen(n);
-        scene.diveFade = smoothstep(0.72, 1, t);
-        scene.chromeAlpha = 1 - smoothstep(0, 0.35, t);
-        scene.holeAlpha = 1 - smoothstep(0, 0.35, t);
-        scene.setDim(dim0 + (0.5 - dim0) * smoothstep(0.3, 1, t));
-        // The text grows out of the planet.
-        const k = ease.outCubic(clamp01((t - 0.55) / 0.45));
-        if (textEl && box) {
-          const dx = planet.x - (box.left + box.width / 2);
-          const dy = planet.y - (box.top + box.height / 2);
-          textEl.style.transform = `translate(${dx * (1 - k)}px, ${dy * (1 - k)}px) scale(${0.12 + 0.88 * k})`;
-          textEl.style.opacity = String(clamp01(k * 1.6));
-        }
-      });
-      if (!ok || !alive()) return;
+      const panel = fromDebrief
+        ? this.debriefPanelOut(alive, { undim: false, toMap: false })
+        : Promise.resolve(true);
+      const [a, b] = await Promise.all([this.dive(n, alive), panel]);
+      if (!a || !b || !alive()) return;
+      scene.patch({ zoom: 'system', sector: waypoint(n).sector, waypoint: n });
       this.pose = 'dived';
-      await this.formDeck(alive);
     });
     if (this.ui.place === 'run') {
       scene.drift = 1;
       proto.hold(false);
     }
+  }
+
+  /** The dive, and the deck forming around the text as it ends. */
+  private async dive(n: number, alive: () => boolean): Promise<boolean> {
+    const scene = this.scene;
+    const w = waypoint(n);
+    const from = { ...scene.camera };
+    const rest = scene.systemView(n);
+    // The travel: a smooth zoom-and-pan onto the planet, at system scale.
+    const travel = flightPath(
+      from,
+      { x: w.x, y: w.y, s: rest.s },
+      window.innerWidth,
+      1.1,
+    );
+    const onScreen = scene.waypointOnScreen(n);
+    const far =
+      Math.abs(Math.log(from.s / rest.s)) > 0.5 ||
+      onScreen.x < 0 ||
+      onScreen.x > window.innerWidth ||
+      onScreen.y < 0 ||
+      onScreen.y > window.innerHeight;
+    const ms = far ? DIVE_FAR_MS : DIVE_MS;
+    const textEl = this.el('runText');
+    const box = textEl?.getBoundingClientRect();
+    const dim0 = scene.dimNow;
+    const chrome0 = scene.chromeAlpha;
+    const hole0 = scene.holeAlpha;
+    sounds.whoosh(ms, 'in');
+    let formed: Promise<boolean> | null = null;
+    const ok = await scene.tween('run-in-dive', ms, (t) => {
+      const c = travel(ease.inOutCubic(clamp01(t / 0.62)));
+      // The ship flies into the planet: the scale accelerates in log space.
+      const k = clamp01((t - 0.2) / 0.8);
+      scene.camera = {
+        x: c.x,
+        y: c.y,
+        s: c.s * Math.exp(Math.log(DIVE_ZOOM) * k * k),
+      };
+      scene.diveFade = smoothstep(0.7, 1, t);
+      scene.chromeAlpha = chrome0 * (1 - smoothstep(0, 0.35, t));
+      scene.holeAlpha = hole0 * (1 - smoothstep(0, 0.35, t));
+      scene.setDim(dim0 + (0.5 - dim0) * smoothstep(0.3, 1, t));
+      // The text grows out of the planet.
+      const g = ease.outCubic(clamp01((t - 0.5) / 0.5));
+      const planet = scene.waypointOnScreen(n);
+      if (textEl && box) {
+        const dx = planet.x - (box.left + box.width / 2);
+        const dy = planet.y - (box.top + box.height / 2);
+        textEl.style.transform = `translate(${dx * (1 - g)}px, ${dy * (1 - g)}px) scale(${0.12 + 0.88 * g})`;
+        textEl.style.opacity = String(clamp01(g * 1.6));
+      }
+      if (!formed && t >= FORM_AT) formed = this.formDeck(alive);
+    });
+    if (!ok || !alive()) return false;
+    return (await (formed ?? this.formDeck(alive))) && alive();
+  }
+
+  /** The Run layer back to its unformed look (it stays mounted between Runs). */
+  private resetRunLayer(): void {
+    this.style('run', { opacity: '0', transform: '', filter: '' });
+    this.style('runText', { opacity: '0', transform: '' });
+    this.style('runHud', { opacity: '0', transform: '' });
+    this.style('runDeck', { opacity: '0', transform: '' });
   }
 
   /** The Action Deck forms around the text: readouts drop in, the deck rises, a ring flashes out. */
@@ -401,7 +604,6 @@ export class Journey {
     }
     const ok = await this.scene.tween('run-in-form', FORM_MS, (t) => {
       const e = ease.outCubic(t);
-      this.style('runText', { transform: 'none', opacity: '1' });
       this.style('runHud', {
         transform: `translateY(${-28 * (1 - e)}px)`,
         opacity: String(e),
@@ -415,40 +617,65 @@ export class Journey {
         ring.style.opacity = String(0.9 * (1 - t));
       }
     });
+    if (ok) this.style('runText', { transform: 'none', opacity: '1' });
     return ok && alive();
   }
 
   // ---------- Run → Debrief ----------
 
-  /** The Run fades back to the map, and the Debrief panel slides over it. */
+  /**
+   * The Run fades back to the map and the panel slides over it: the
+   * pull-back, the panel and the Stars overlap. The lock ends once the
+   * Stars are lit; the Stars and Credits flying into the HUD carry on.
+   */
   private async runOut(): Promise<void> {
     const scene = this.scene;
     const result = this.game.getState().debrief;
     if (!result) return;
     const model = this.liveDebrief(result);
+    const n = this.run.n ?? scene.ui.waypoint;
     await scene.transitions.sequence('run-out', async (alive) => {
       scene.drift = 0;
-      const back = this.backToMap('run-out', 950);
-      sounds.whoosh(950, 'out');
-      const fade = scene.tween('run-out-fade', 420, (t) => {
-        const e = ease.inOutSine(t);
-        this.style('run', {
-          opacity: String(1 - e),
-          transform: `scale(${1 - 0.04 * e})`,
+      const view = scene.debriefView(n, model.copilot);
+      const back = this.backToMap('run-out', RUN_OUT_MS, 0.62, false, view);
+      sounds.whoosh(RUN_OUT_MS, 'out');
+      const fade = scene
+        .tween('run-out-fade', 340, (t) => {
+          const e = ease.inOutSine(t);
+          this.style('run', {
+            opacity: String(1 - e),
+            transform: `scale(${1 - 0.04 * e})`,
+          });
+        })
+        .then((ok) => {
+          if (ok) this.set({ run: false });
+          return ok;
         });
-      });
-      const [a, b] = await Promise.all([fade, back]);
-      if (!a || !b || !alive()) return;
-      this.set({ run: false });
-      await this.debriefIn(model, alive);
+      const panel = (async () => {
+        if (!(await this.transitions.hold('run-out-gap', 330)) || !alive())
+          return false;
+        return this.debriefIn(model, alive);
+      })();
+      const [a, b, c] = await Promise.all([fade, back, panel]);
+      if (!a || !b || !c || !alive()) return;
     });
   }
 
+  private get transitions() {
+    return this.scene.transitions;
+  }
+
   /** The camera comes back out of the Waypoint (or up out of the black hole), dim for a panel. */
-  private async backToMap(name: string, ms: number, dimTo = 0.62, hole = false) {
+  private async backToMap(
+    name: string,
+    ms: number,
+    dimTo = 0.62,
+    hole = false,
+    view?: Camera,
+  ) {
     const scene = this.scene;
     const n = scene.ui.waypoint;
-    const to = scene.systemView(n);
+    const to = view ?? scene.systemView(n);
     const from = { ...scene.camera };
     const dim0 = scene.dimNow;
     const fall0 = scene.fall;
@@ -459,15 +686,21 @@ export class Journey {
         scene.camera = {
           x: from.x + (to.x - from.x) * e,
           y: from.y + (to.y - from.y) * e,
-          s: Math.exp(Math.log(from.s) + (Math.log(to.s) - Math.log(from.s)) * e),
+          s: Math.exp(
+            Math.log(from.s) + (Math.log(to.s) - Math.log(from.s)) * e,
+          ),
         };
       }
       scene.fall = fall0 * (1 - e);
-      scene.diveFade = dive0 * (1 - smoothstep(0.3, 0.75, t));
-      scene.chromeAlpha = smoothstep(0.5, 1, t);
+      scene.diveFade = dive0 * (1 - smoothstep(0.2, 0.7, t));
+      scene.chromeAlpha = smoothstep(0.45, 1, t);
       // The black hole shows again only on the bare map (a Debrief covers its corner).
       scene.holeAlpha =
-        this.pose === 'fallen' ? 1 - (hole ? 0 : smoothstep(0.6, 1, t)) : hole ? smoothstep(0.5, 1, t) : 0;
+        this.pose === 'fallen'
+          ? 1 - (hole ? 0 : smoothstep(0.6, 1, t))
+          : hole
+            ? smoothstep(0.5, 1, t)
+            : 0;
       scene.setDim(dim0 + (dimTo - dim0) * e);
     });
     if (ok) {
@@ -488,22 +721,27 @@ export class Journey {
     this.set({ debrief: model, place: 'debrief' });
     await this.mounted('debrief');
     if (!alive()) return false;
-    scene.holeAlpha = 0;
     sounds.click(true);
     scene.say(model.copilot);
+    const dim0 = scene.dimNow;
     const ok = await scene.tween('debrief-in', PANEL_MS, (t) => {
       const e = ease.outCubic(t);
       this.style('debrief', {
         transform: `translateX(${56 * (1 - e)}px)`,
         opacity: String(clamp01(e * 1.3)),
       });
-      if (scene.dimNow < 0.6) scene.setDim(0.62 * e);
+      if (dim0 < 0.6) scene.setDim(dim0 + (0.62 - dim0) * e);
+      scene.holeAlpha = Math.min(scene.holeAlpha, 1 - e);
     });
     if (!ok || !alive()) return false;
     return this.debriefMoments(model, alive);
   }
 
-  /** The Stars light one by one; a best that rises flies into the gauge; Credits fly into cargo. */
+  /**
+   * The Stars light one by one (inside the lock); then a best that rises
+   * flies into the gauge and the Credits fly into cargo, after the lock:
+   * Enter already works while they fly.
+   */
   private async debriefMoments(
     model: DebriefModel,
     alive: () => boolean,
@@ -511,29 +749,25 @@ export class Journey {
     const scene = this.scene;
     if (model.kind === 'waypoint' && model.stars > 0) {
       const stars = [0, 1, 2].map((i) => this.el(`dstar${i}`));
-      const per = 170;
+      const per = 110;
+      const total = per * (model.stars - 1) + 260;
       let ticked = -1;
-      const ok = await scene.tween(
-        'debrief-stars',
-        per * model.stars + 260,
-        (t) => {
-          const at = t * (per * model.stars + 260);
-          for (let i = 0; i < model.stars; i++) {
-            const k = clamp01((at - i * per) / 300);
-            const s = stars[i];
-            if (!s) continue;
-            if (k > 0 && ticked < i) {
-              ticked = i;
-              sounds.tick(i);
-              s.classList.add('gx-dstar-on');
-            }
-            s.style.transform = `scale(${k === 0 ? 1 : 1 + 0.45 * Math.sin(Math.PI * k)})`;
+      const ok = await scene.tween('debrief-stars', total, (t) => {
+        const at = t * total;
+        for (let i = 0; i < model.stars; i++) {
+          const k = clamp01((at - i * per) / 260);
+          const s = stars[i];
+          if (!s) continue;
+          if (k > 0 && ticked < i) {
+            ticked = i;
+            sounds.tick(i);
+            s.classList.add('gx-dstar-on');
           }
-        },
-      );
+          s.style.transform = `scale(${k === 0 ? 1 : 1 + 0.45 * Math.sin(Math.PI * k)})`;
+        }
+      });
       if (!ok || !alive()) return false;
     }
-    const flights: Promise<boolean>[] = [];
     if (model.kind === 'waypoint' && model.bestAfter > model.bestBefore) {
       const from: HTMLElement[] = [];
       for (let i = model.bestBefore; i < model.bestAfter; i++) {
@@ -541,14 +775,16 @@ export class Journey {
         if (s) from.push(s);
       }
       this.el('dbest')?.classList.add('gx-best-up');
-      flights.push(
-        this.flyTo('stars-to-gauge', from, '.gx-gauge-bar', '★', 'gx-flyer-star', () =>
-          scene.bumpGauge(),
-        ).then((ok) => {
-          if (ok && model.n !== null) scene.setBest(model.n, model.bestAfter);
-          return ok;
-        }),
-      );
+      void this.flyTo(
+        'stars-to-gauge',
+        from,
+        '.gx-gauge-bar',
+        '★',
+        'gx-flyer-star',
+        () => scene.bumpGauge(),
+      ).then((ok) => {
+        if (ok && model.n !== null) scene.setBest(model.n, model.bestAfter);
+      });
     }
     const credits = model.result.creditsEarned;
     if (credits > 0 || model.bonus > 0) {
@@ -559,24 +795,30 @@ export class Journey {
       if (b && model.bonus > 0) src.push(b, b, b);
       const share = (credits + model.bonus) / Math.max(1, src.length);
       let left = credits + model.bonus;
-      flights.push(
-        this.flyTo('credits-to-cargo', src, '.gx-cargo', '◆', 'gx-flyer-credit', () => {
+      void this.flyTo(
+        'credits-to-cargo',
+        src,
+        '.gx-cargo',
+        '◆',
+        'gx-flyer-credit',
+        () => {
           const x = Math.min(left, Math.round(share));
           left -= x;
           scene.addCredits(x);
-        }).then((ok) => {
-          if (ok && left > 0) scene.addCredits(left);
-          return ok;
-        }),
-      );
+        },
+      ).then((ok) => {
+        if (ok && left > 0) scene.addCredits(left);
+        // The cargo and the real game's Credits agree once they land.
+        if (ok) this.proto.setCredits(scene.ui.profile.credits);
+      });
     }
-    const done = await Promise.all(flights);
-    return done.every(Boolean) && alive();
+    return alive();
   }
 
   /**
    * Fly a token from each source element to the target (the gauge, cargo),
-   * staggered, along a curve. `land` runs as each one lands.
+   * staggered, along a curve. `land` runs as each one lands. It holds no
+   * lock: the player can already act.
    */
   private flyTo(
     name: string,
@@ -590,7 +832,8 @@ export class Journey {
     const target = document.querySelector(targetSel) as HTMLElement | null;
     if (!layer || !target || sources.length === 0) return Promise.resolve(true);
     const tr = target.getBoundingClientRect();
-    const tx = targetSel === '.gx-gauge-bar' ? tr.left + tr.width * 0.5 : tr.left + 18;
+    const tx =
+      targetSel === '.gx-gauge-bar' ? tr.left + tr.width * 0.5 : tr.left + 18;
     const ty = tr.top + tr.height / 2;
     const tokens = sources.map((src) => {
       const r = src.getBoundingClientRect();
@@ -598,13 +841,18 @@ export class Journey {
       el.className = `gx-flyer ${cls}`;
       el.textContent = glyph;
       layer.appendChild(el);
-      return { el, x: r.left + r.width / 2, y: r.top + r.height / 2, landed: false };
+      return {
+        el,
+        x: r.left + r.width / 2,
+        y: r.top + r.height / 2,
+        landed: false,
+      };
     });
-    const each = 640;
-    const gap = 140;
+    const each = 620;
+    const gap = 130;
     const total = each + gap * (tokens.length - 1);
-    return this.scene
-      .tween(name, total, (t) => {
+    return this.transitions
+      .free(name, total, (t) => {
         const at = t * total;
         for (const [i, tok] of tokens.entries()) {
           const k = clamp01((at - i * gap) / each);
@@ -614,7 +862,12 @@ export class Journey {
           const cy = Math.min(tok.y, ty) - 140;
           const x = (1 - e) ** 2 * tok.x + 2 * (1 - e) * e * cx + e * e * tx;
           const y = (1 - e) ** 2 * tok.y + 2 * (1 - e) * e * cy + e * e * ty;
-          const sc = k === 0 ? 0 : 0.6 + 0.9 * Math.sin(Math.PI * Math.min(1, k * 1.4)) * (1 - k) + 0.5 * (1 - k);
+          const sc =
+            k === 0
+              ? 0
+              : 0.6 +
+                0.9 * Math.sin(Math.PI * Math.min(1, k * 1.4)) * (1 - k) +
+                0.5 * (1 - k);
           tok.el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) scale(${sc})`;
           tok.el.style.opacity = k === 0 || k === 1 ? '0' : '1';
           if (k >= 1 && !tok.landed) {
@@ -633,15 +886,16 @@ export class Journey {
       });
   }
 
+  /** The Debrief panel slides away. `undim` lifts the dim (back to the map); `toMap` makes the map the place. */
   private async debriefPanelOut(
     alive: () => boolean,
-    undim: boolean,
+    { undim, toMap }: { undim: boolean; toMap: boolean },
   ): Promise<boolean> {
     const scene = this.scene;
     sounds.click(false);
     scene.say(null);
     const dim0 = scene.dimNow;
-    const ok = await scene.tween('debrief-out', 300, (t) => {
+    const ok = await scene.tween('debrief-out', PANEL_OUT_MS, (t) => {
       const e = ease.inCubic(t);
       this.style('debrief', {
         transform: `translateX(${56 * e}px)`,
@@ -653,11 +907,14 @@ export class Journey {
       }
     });
     if (!ok || !alive()) return false;
-    this.set({ debrief: null, place: 'map' });
+    this.set(toMap ? { debrief: null, place: 'map' } : { debrief: null });
     return true;
   }
 
-  /** Close the Debrief: back to the map at the star system. A passed Detour's moon leaves. */
+  /**
+   * Close the Debrief: back to the map at the star system, the ship gliding
+   * to the Waypoint the Co-pilot suggests next. A passed Detour's moon leaves.
+   */
   closeDebrief(): void {
     if (this.scene.transitions.busy || this.ui.place !== 'debrief') return;
     const model = this.ui.debrief;
@@ -665,8 +922,25 @@ export class Journey {
       this.quietly({ type: 'OPEN_GALAXY_MAP' });
     const scene = this.scene;
     void scene.transitions.sequence('debrief-close', async (alive) => {
-      if (!(await this.debriefPanelOut(alive, true))) return;
+      const line = this.mapLine(model);
+      const first = line.chips[0]?.action;
+      const target =
+        first && (first.kind === 'fly' || first.kind === 'detour')
+          ? first.n
+          : scene.ui.waypoint;
+      const w = waypoint(target);
+      const out = this.debriefPanelOut(alive, { undim: true, toMap: true });
+      const glide = scene.flyCamera(
+        'debrief-close-glide',
+        scene.systemView(target, line),
+        CLOSE_GLIDE_MS,
+        1.0,
+        ease.inOutCubic,
+      );
+      const [a, b] = await Promise.all([out, glide]);
+      if (!a || !b || !alive()) return;
       scene.holeAlpha = 1;
+      scene.patch({ zoom: 'system', sector: w.sector, waypoint: target });
       if (model?.detour) {
         const d = model.detour;
         if (d.passed) {
@@ -676,8 +950,8 @@ export class Journey {
         }
       }
       scene.patch({ cardShown: true });
-      scene.say(this.mapLine(model));
-      await scene.tween('panel-in', PANEL_MS, () => {});
+      scene.say(line);
+      await scene.tween('panel-in', 100, () => {});
     });
   }
 
@@ -685,12 +959,13 @@ export class Journey {
 
   /** The view dims, and the Pause Menu shows over the Run. */
   private async pauseIn(): Promise<void> {
+    this.unfreeze('pause');
     await this.scene.transitions.sequence('pause-in', async (alive) => {
       this.set({ pause: true, place: 'pause' });
       await this.mounted('pause', 'pauseCard');
       if (!alive()) return;
       sounds.click(true);
-      await this.scene.tween('pause-dim', 300, (t) => {
+      await this.scene.tween('pause-dim', 280, (t) => {
         const e = ease.outCubic(t);
         this.style('pause', { opacity: String(e) });
         this.style('pauseCard', {
@@ -703,11 +978,11 @@ export class Journey {
   }
 
   private async pauseOut(): Promise<void> {
-    const proto = this.ensureGame();
+    const proto = this.proto;
     proto.hold(true);
     await this.scene.transitions.sequence('pause-out', async (alive) => {
       sounds.click(false);
-      const ok = await this.scene.tween('pause-undim', 300, (t) => {
+      const ok = await this.scene.tween('pause-undim', 260, (t) => {
         const e = ease.inOutSine(t);
         this.style('pause', { opacity: String(1 - e) });
         this.style('pauseCard', {
@@ -728,8 +1003,8 @@ export class Journey {
     const scene = this.scene;
     await scene.transitions.sequence('run-abandon', async (alive) => {
       scene.drift = 0;
-      sounds.whoosh(950, 'out');
-      const fade = scene.tween('run-abandon-fade', 420, (t) => {
+      sounds.whoosh(ABANDON_MS, 'out');
+      const fade = scene.tween('run-abandon-fade', 340, (t) => {
         const e = ease.inOutSine(t);
         this.style('pause', { opacity: String(1 - e) });
         this.style('run', {
@@ -737,10 +1012,11 @@ export class Journey {
           transform: `scale(${1 - 0.04 * e})`,
         });
       });
-      const back = this.backToMap('run-abandon', 950, 0, true);
+      const back = this.backToMap('run-abandon', ABANDON_MS, 0, true);
       const [a, b] = await Promise.all([fade, back]);
       if (!a || !b || !alive()) return;
       this.set({ run: false, pause: false, place: 'map' });
+      this.style('run', { filter: '' });
       scene.holeAlpha = 1;
       scene.patch({ cardShown: true });
       scene.say({
@@ -752,7 +1028,7 @@ export class Journey {
           },
         ],
       });
-      await scene.tween('panel-in', PANEL_MS, () => {});
+      await scene.tween('panel-in', 100, () => {});
     });
   }
 
@@ -769,6 +1045,7 @@ export class Journey {
 
   private async hangarIn(): Promise<void> {
     const scene = this.scene;
+    this.unfreeze('hangar');
     await scene.transitions.sequence('hangar-in', async (alive) => {
       scene.patch({ cardShown: false });
       scene.say(null);
@@ -776,26 +1053,39 @@ export class Journey {
       await this.mounted('bay', 'hangarPanel');
       if (!alive()) return;
       this.style('turnWrap', { perspective: `${window.innerWidth / 2}px` });
-      this.style('hangarPanel', { opacity: '0', transform: 'translateY(26px)' });
-      sounds.whoosh(1000, 'in', 0.6);
-      const ok = await scene.tween('hangar-turn', 1000, (t) => {
-        this.turn(ease.inOutCubic(t));
-        scene.setDim(0.35 * ease.inOutSine(t));
+      this.style('hangarPanel', {
+        opacity: '0',
+        transform: 'translateY(26px)',
       });
-      if (!ok || !alive()) return;
-      // At rest in the bay, lay its face flat (the same picture): 3D faces
-      // don't take clicks reliably, and the map behind takes none.
-      this.style('stage', { visibility: 'hidden' });
-      this.style('cube', { transform: '' });
-      this.style('bay', { transform: 'none' });
-      sounds.click(true);
-      await scene.tween('hangar-panel', PANEL_MS, (t) => {
-        const e = ease.outCubic(t);
-        this.style('hangarPanel', {
-          opacity: String(e),
-          transform: `translateY(${26 * (1 - e)}px)`,
+      sounds.whoosh(TURN_MS, 'in', 0.6);
+      const turned = scene
+        .tween('hangar-turn', TURN_MS, (t) => {
+          this.turn(ease.inOutCubic(t));
+          scene.setDim(0.35 * ease.inOutSine(t));
+        })
+        .then((ok) => {
+          if (!ok) return false;
+          // At rest in the bay, lay its face flat (the same picture): 3D
+          // faces don't take clicks reliably. The map stays visible behind
+          // it, covered and out of reach (inert), and keeps drawing: a
+          // hidden map canvas let the frame rate drop to 30 fps.
+          this.style('cube', { transform: '' });
+          this.style('bay', { transform: 'none' });
+          return true;
         });
-      });
+      const panel = (async () => {
+        if (!(await this.transitions.hold('hangar-gap', TURN_MS - 180)))
+          return false;
+        sounds.click(true);
+        return scene.tween('hangar-panel', 240, (t) => {
+          const e = ease.outCubic(t);
+          this.style('hangarPanel', {
+            opacity: String(e),
+            transform: `translateY(${26 * (1 - e)}px)`,
+          });
+        });
+      })();
+      await Promise.all([turned, panel]);
     });
   }
 
@@ -803,22 +1093,23 @@ export class Journey {
     const scene = this.scene;
     await scene.transitions.sequence('hangar-out', async (alive) => {
       sounds.click(false);
-      let ok = await scene.tween('hangar-panel-out', 240, (t) => {
+      const panel = scene.tween('hangar-panel-out', 200, (t) => {
         const e = ease.inCubic(t);
         this.style('hangarPanel', {
           opacity: String(1 - e),
           transform: `translateY(${20 * e}px)`,
         });
       });
-      if (!ok || !alive()) return;
-      this.style('stage', { visibility: '' });
+      if (!(await this.transitions.hold('hangar-out-gap', 110)) || !alive())
+        return;
       this.style('bay', { transform: '' });
       this.turn(1);
-      sounds.whoosh(1000, 'out', 0.6);
-      ok = await scene.tween('hangar-turn-back', 1000, (t) => {
+      sounds.whoosh(TURN_MS, 'out', 0.6);
+      const ok = await scene.tween('hangar-turn-back', TURN_MS, (t) => {
         this.turn(1 - ease.inOutCubic(t));
         scene.setDim(0.35 * (1 - ease.inOutSine(t)));
       });
+      await panel;
       if (!ok || !alive()) return;
       this.style('cube', { transform: '' });
       this.set({ hangar: false, place: 'map' });
@@ -834,24 +1125,25 @@ export class Journey {
     scene.holeAlpha = 1;
     scene.patch({ cardShown: true });
     scene.say(scene.ui.profile.copilot);
-    await scene.tween('panel-in', PANEL_MS, () => {});
+    await scene.tween('panel-in', 100, () => {});
   }
 
   // ---------- Analytics: the dashboard rises out of the console ----------
 
   private async analyticsIn(): Promise<void> {
     const scene = this.scene;
+    this.unfreeze('analytics');
     await scene.transitions.sequence('analytics-in', async (alive) => {
       scene.patch({ cardShown: false });
       scene.say(null);
       this.set({ analytics: true, place: 'analytics' });
       await this.mounted('console', 'dash');
       if (!alive()) return;
-      sounds.whoosh(1000, 'in', 0.8);
+      sounds.whoosh(RISE_MS, 'in', 0.8);
       let clicked = false;
-      const ok = await scene.tween('dashboard-rise', 1000, (t) => {
+      const ok = await scene.tween('dashboard-rise', RISE_MS, (t) => {
         const c = ease.outCubic(clamp01(t / 0.45));
-        const d = ease.inOutCubic(clamp01((t - 0.3) / 0.7));
+        const d = ease.inOutCubic(clamp01((t - 0.25) / 0.75));
         this.style('console', { transform: `translateY(${100 * (1 - c)}%)` });
         this.style('dash', {
           transform: `translateY(${104 * (1 - d)}%)`,
@@ -863,7 +1155,7 @@ export class Journey {
         scene.setDim(0.7 * c);
         scene.chromeAlpha = 1 - c;
         scene.holeAlpha = 1 - c;
-        if (!clicked && t > 0.92) {
+        if (!clicked && t > 0.9) {
           clicked = true;
           sounds.click(true);
         }
@@ -875,10 +1167,10 @@ export class Journey {
   private async analyticsOut(): Promise<void> {
     const scene = this.scene;
     await scene.transitions.sequence('analytics-out', async (alive) => {
-      sounds.whoosh(800, 'out', 0.8);
-      const ok = await scene.tween('dashboard-sink', 800, (t) => {
+      sounds.whoosh(SINK_MS, 'out', 0.8);
+      const ok = await scene.tween('dashboard-sink', SINK_MS, (t) => {
         const d = ease.inOutCubic(clamp01(t / 0.65));
-        const c = 1 - ease.inCubic(clamp01((t - 0.45) / 0.55));
+        const c = 1 - ease.inCubic(clamp01((t - 0.4) / 0.6));
         this.style('dash', {
           transform: `translateY(${104 * d}%)`,
           opacity: String(1 - smoothstep(0.7, 1, d)),
@@ -888,6 +1180,8 @@ export class Journey {
           transform: `translateY(${-34 * c}px) scale(${1 + 0.05 * c})`,
         });
         scene.setDim(0.7 * c);
+        scene.chromeAlpha = 1 - c;
+        scene.holeAlpha = 1 - c;
       });
       if (!ok || !alive()) return;
       this.style('stage', { transform: '' });
@@ -898,31 +1192,43 @@ export class Journey {
 
   // ---------- Free Flight: a fall into the black hole ----------
 
+  /** The fall: the map swirls into the hole; you arrive inside it, and the panel forms out of its heart. */
   private async freeFlightIn(): Promise<void> {
     const scene = this.scene;
+    this.unfreeze('free-flight');
     await scene.transitions.sequence('free-flight-in', async (alive) => {
       scene.patch({ cardShown: false });
       scene.say(null);
-      // Mount the real Free Flight screen first, unseen.
+      // The real Free Flight screen mounts first, unseen.
       this.set({ freeFlight: true, place: 'free-flight' });
       await this.mounted('ff', 'ffPanel');
       if (!alive()) return;
-      sounds.whoosh(1100, 'in', 0.45);
-      let ok = await scene.tween('black-hole-fall', 1100, (t) => {
+      sounds.whoosh(FALL_MS, 'in', 0.45);
+      let clicked = false;
+      const ok = await scene.tween('black-hole-fall', FALL_MS, (t) => {
         scene.fall = ease.inOutCubic(t);
+        // Inside: the swirl is there before the core closes over the view,
+        // still turning from the fall and settling.
+        this.style('ff', { opacity: String(smoothstep(0.35, 0.72, t)) });
+        const sw = ease.outCubic(clamp01((t - 0.3) / 0.7));
+        this.style('ffSwirl', {
+          transform: `rotate(${-140 * (1 - sw)}deg) scale(${2.2 - 1.2 * sw})`,
+        });
+        const k = clamp01((t - 0.58) / 0.42);
+        const e = ease.outCubic(k);
+        this.style('ffPanel', {
+          opacity: String(clamp01(k * 1.8)),
+          transform: `scale(${0.3 + 0.7 * e}) rotate(${-14 * (1 - e)}deg)`,
+        });
+        if (!clicked && t > 0.8) {
+          clicked = true;
+          sounds.click(true);
+        }
       });
       if (!ok || !alive()) return;
       this.pose = 'fallen';
-      sounds.click(true);
-      ok = await scene.tween('free-flight-panel', PANEL_MS, (t) => {
-        const e = ease.outCubic(t);
-        this.style('ff', { opacity: String(clamp01(e * 2)) });
-        this.style('ffPanel', {
-          opacity: String(e),
-          transform: `scale(${0.86 + 0.14 * e})`,
-        });
-      });
-      if (ok) this.el('ffPanel')?.querySelector('textarea')?.focus();
+      this.style('ffPanel', { transform: 'none' });
+      this.el('ffPanel')?.querySelector('textarea')?.focus();
     });
   }
 
@@ -931,56 +1237,61 @@ export class Journey {
     await scene.transitions.sequence('free-flight-out', async (alive) => {
       sounds.click(false);
       (document.activeElement as HTMLElement | null)?.blur?.();
-      let ok = await scene.tween('free-flight-panel-out', 240, (t) => {
-        const e = ease.inCubic(t);
-        this.style('ff', { opacity: String(1 - e) });
+      sounds.whoosh(RISE_HOLE_MS, 'out', 0.45);
+      const ok = await scene.tween('black-hole-rise', RISE_HOLE_MS, (t) => {
+        // The panel sinks back into the heart of the hole as the ship climbs out.
+        const p = ease.inCubic(clamp01(t / 0.32));
         this.style('ffPanel', {
-          opacity: String(1 - e),
-          transform: `scale(${1 - 0.12 * e})`,
+          opacity: String(1 - p),
+          transform: `scale(${1 - 0.6 * p}) rotate(${14 * p}deg)`,
         });
+        this.style('ff', { opacity: String(1 - smoothstep(0.15, 0.5, t)) });
+        scene.fall = 1 - ease.inOutCubic(clamp01((t - 0.08) / 0.92));
       });
       if (!ok || !alive()) return;
       this.set({ freeFlight: false });
-      sounds.whoosh(1000, 'out', 0.45);
-      ok = await scene.tween('black-hole-rise', 1000, (t) => {
-        scene.fall = 1 - ease.inOutCubic(t);
-      });
-      if (!ok || !alive()) return;
       this.pose = 'map';
       this.set({ place: 'map' });
       await this.mapBack(alive);
     });
   }
 
-  /** Free Flight's Start: its panel folds into the text, and the deck forms around it. */
+  /** Free Flight's Start: its panel folds into the text, and the deck forms around it as it does. */
   private async freeFlightLaunch(): Promise<void> {
-    const proto = this.ensureGame();
+    const proto = this.proto;
     proto.hold(true);
     this.run = { mode: 'free', n: null };
-    await this.scene.transitions.sequence('free-flight-launch', async (alive) => {
-      sounds.whoosh(600, 'in', 0.7);
-      let ok = await this.scene.tween('free-flight-fold', 300, (t) => {
-        const e = ease.inCubic(t);
-        this.style('ffPanel', {
-          opacity: String(1 - e),
-          transform: `scale(${1 - 0.25 * e})`,
+    this.unfreeze('run');
+    await this.scene.transitions.sequence(
+      'free-flight-launch',
+      async (alive) => {
+        this.set({ run: true });
+        await this.mounted('run', 'runText', 'runHud', 'runDeck');
+        if (!alive()) return;
+        this.resetRunLayer();
+        this.style('run', { opacity: '1' });
+        sounds.whoosh(600, 'in', 0.7);
+        let formed: Promise<boolean> | null = null;
+        const ok = await this.scene.tween('free-flight-fold', 380, (t) => {
+          const e = ease.inCubic(clamp01(t / 0.8));
+          this.style('ffPanel', {
+            opacity: String(1 - e),
+            transform: `scale(${1 - 0.25 * e})`,
+          });
+          // The hole's glow goes with the panel: the deck forms in the dark.
+          this.style('ff', { opacity: String(1 - ease.inOutSine(t)) });
+          const g = ease.outCubic(clamp01((t - 0.25) / 0.75));
+          this.style('runText', {
+            transform: `scale(${0.7 + 0.3 * g})`,
+            opacity: String(g),
+          });
+          if (!formed && t >= 0.45) formed = this.formDeck(alive);
         });
-      });
-      if (!ok || !alive()) return;
-      this.set({ freeFlight: false, run: true, place: 'run' });
-      await this.mounted('run', 'runText', 'runHud', 'runDeck');
-      if (!alive()) return;
-      this.style('run', { opacity: '1' });
-      ok = await this.scene.tween('free-flight-text', 260, (t) => {
-        const e = ease.outCubic(t);
-        this.style('runText', {
-          transform: `scale(${0.7 + 0.3 * e})`,
-          opacity: String(e),
-        });
-      });
-      if (!ok || !alive()) return;
-      await this.formDeck(alive);
-    });
+        if (!ok || !alive()) return;
+        this.set({ freeFlight: false, place: 'run' });
+        await (formed ?? this.formDeck(alive));
+      },
+    );
     if (this.ui.place === 'run') proto.hold(false);
   }
 
@@ -1004,7 +1315,10 @@ export class Journey {
         copilot: {
           text: `Free Flight logged: ${roundDown(result.wpm)} WPM at ${roundDown(result.accuracy)}%. It counts in Analytics, not for Stars.`,
           chips: [
-            { label: `Fly ${waypoint(cur).name}`, action: { kind: 'fly', n: cur } },
+            {
+              label: `Fly ${waypoint(cur).name}`,
+              action: { kind: 'fly', n: cur },
+            },
             { label: 'Back to the map', action: { kind: 'close' } },
           ],
         },
@@ -1028,9 +1342,13 @@ export class Journey {
     const stars = starsFor(result.wpm, result.accuracy, w);
     const bestBefore = bestOverride ?? profile.stars[n] ?? 0;
     const bestAfter = Math.max(bestBefore, stars);
-    const after: Profile = { ...profile, stars: { ...profile.stars, [n]: bestAfter } };
+    const after: Profile = {
+      ...profile,
+      stars: { ...profile.stars, [n]: bestAfter },
+    };
     const next = SECTORS[w.sector].waypoints[w.index + 1];
-    const nextOpens = next && !waypointOpen(profile, next.n) && waypointOpen(after, next.n);
+    const nextOpens =
+      next && !waypointOpen(profile, next.n) && waypointOpen(after, next.n);
     let text: string;
     const chips: Chip[] = [];
     if (stars === 0) {
@@ -1141,7 +1459,9 @@ export class Journey {
     if (next && waypointOpen(p, next.n) && (p.stars[next.n] ?? 0) === 0)
       return {
         text: `${next.name} is open. New keys, slow and sure.`,
-        chips: [{ label: `Fly ${next.name}`, action: { kind: 'fly', n: next.n } }],
+        chips: [
+          { label: `Fly ${next.name}`, action: { kind: 'fly', n: next.n } },
+        ],
       };
     return {
       text: `${w.name} holds ${p.stars[w.n] ?? 0} ★.`,
@@ -1165,8 +1485,19 @@ export class Journey {
     if (this.game.getState().screen !== 'galaxy-map')
       this.quietly({ type: 'OPEN_GALAXY_MAP' });
     this.pose = 'map';
-    for (const name of ['stage', 'cube', 'run'])
-      this.style(name, { transform: '', filter: '', opacity: '', visibility: '' });
+    this.runLabel = null;
+    for (const name of ['stage', 'cube', 'bay'])
+      this.style(name, {
+        transform: '',
+        filter: '',
+        opacity: '',
+        visibility: '',
+      });
+    this.style('turnWrap', { perspective: '' });
+    this.resetRunLayer();
+    this.unfreeze();
+    // One source of truth for the Credits: the scenario's, in the real game too.
+    proto.setCredits(this.scene.ui.profile.credits);
     this.set({
       place: 'map',
       run: false,
@@ -1178,11 +1509,21 @@ export class Journey {
     });
     this.installDebug();
     const spec = this.scene.ui.profile.debrief;
-    if (!spec) {
-      void this.scene.opening();
-      return;
-    }
-    void this.returnToDebrief();
+    const opened = spec ? this.returnToDebrief() : this.scene.opening();
+    void opened
+      .then(() => this.scene.transitions.whenQuiet())
+      .then(() => this.warmUp());
+  }
+
+  /**
+   * Once the map is first at rest: the Action Deck's PixiJS Application
+   * starts (its context and shaders) and the Flight Deck mounts, unseen, so
+   * neither the opening nor the first Run pays for them mid-flight.
+   */
+  private warmUp(): void {
+    if (this.ui.warm) return;
+    getDeckSession({ game: this.proto.game, onFrame: this.proto.onFrame });
+    this.set({ warm: true });
   }
 
   /** A Debrief scenario: back from a Run, the map is already at the star system, and the Debrief shows. */
@@ -1191,31 +1532,41 @@ export class Journey {
     const profile = scene.ui.profile;
     const spec = profile.debrief;
     if (!spec) return;
-    scene.parkAt(spec.waypoint);
-    scene.setFade(1);
+    // Play the made-up Run for real, now, before the first frame shows.
+    const d = profile.detour;
+    const text =
+      spec.kind === 'detour' && d
+        ? detourText(d.waypoint, d.key)
+        : waypointText(spec.waypoint);
+    const result = playMadeUpRun(text, {
+      seed: spec.seed,
+      pace: spec.pace,
+      miss: spec.miss,
+      key: d?.key,
+      keyMiss: spec.keyMiss,
+    });
+    const model =
+      spec.kind === 'detour' && d
+        ? this.detourModel(result, spec.waypoint, d, false)
+        : this.waypointModel(result, spec.waypoint, false);
+    scene.parkAt(
+      spec.waypoint,
+      scene.debriefView(spec.waypoint, model.copilot),
+    );
+    scene.setFade(0.6);
     scene.setDim(0.62);
     scene.patch({ cardShown: false });
+    // The panel mounts (its charts) at load, before anything moves; keys wait.
+    const gen = this.generation;
+    const release = scene.transitions.reserve();
+    this.set({ debrief: model, place: 'debrief' });
+    await this.mounted('debrief');
+    release();
+    if (gen !== this.generation) return;
     await scene.transitions.sequence('return', async (alive) => {
-      // Play the made-up Run for real, behind the black frame.
-      const d = profile.detour;
-      const text =
-        spec.kind === 'detour' && d
-          ? detourText(d.waypoint, d.key)
-          : waypointText(spec.waypoint);
-      if (!(await scene.tween('preroll', 120, () => {})) || !alive()) return;
-      const result = playMadeUpRun(text, {
-        seed: spec.seed,
-        pace: spec.pace,
-        miss: spec.miss,
-        key: d?.key,
-        keyMiss: spec.keyMiss,
-      });
-      const model =
-        spec.kind === 'detour' && d
-          ? this.detourModel(result, spec.waypoint, d, false)
-          : this.waypointModel(result, spec.waypoint, false);
-      if (!(await scene.fadeTo(0, 380, 'return-fade')) || !alive()) return;
-      await this.debriefIn(model, alive);
+      const fade = scene.fadeTo(0, 340, 'return-fade');
+      const panel = this.debriefIn(model, alive);
+      await Promise.all([fade, panel]);
     });
   }
 
@@ -1234,24 +1585,28 @@ export class Journey {
           phase: s.phase,
           typed: s.run.currentCharIndex,
           length: s.run.stage.sampleText.length,
+          text: s.run.stage.sampleText,
+          title: s.run.stage.title,
           runTime: s.runTime,
           held: this.proto.held ?? false,
         };
       },
       debrief: () => {
         const m = this.ui.debrief;
-        return m && {
-          kind: m.kind,
-          n: m.n,
-          stars: m.stars,
-          bestBefore: m.bestBefore,
-          bestAfter: m.bestAfter,
-          wpm: m.result.wpm,
-          accuracy: m.result.accuracy,
-          detour: m.detour,
-          bonus: m.bonus,
-          live: m.live,
-        };
+        return (
+          m && {
+            kind: m.kind,
+            n: m.n,
+            stars: m.stars,
+            bestBefore: m.bestBefore,
+            bestAfter: m.bestAfter,
+            wpm: m.result.wpm,
+            accuracy: m.result.accuracy,
+            detour: m.detour,
+            bonus: m.bonus,
+            live: m.live,
+          }
+        );
       },
       /** Waypoint → Run: fly the Waypoint (`detour` for its Detour). */
       fly: (n?: number, mode: 'waypoint' | 'detour' = 'waypoint') =>
@@ -1293,13 +1648,21 @@ export class Journey {
     };
     const press = (key: string) => {
       const target = document.activeElement ?? document.body;
-      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-      target.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }));
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+      target.dispatchEvent(
+        new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }),
+      );
     };
     for (let guard = 0; guard < 2000; guard++) {
       const s = this.game.getState();
       if (s.phase !== 'running' && s.phase !== 'paused') return;
-      if (s.phase === 'paused' || this.scene.transitions.busy || this.proto.held) {
+      if (
+        s.phase === 'paused' ||
+        this.scene.transitions.busy ||
+        this.proto.held
+      ) {
         await new Promise((r) => setTimeout(r, 50));
         continue;
       }

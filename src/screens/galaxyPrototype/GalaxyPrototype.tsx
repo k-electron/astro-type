@@ -12,10 +12,11 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   COPILOT_LEFT,
   COPILOT_SIZE,
+  CARD_W,
   copilotBottom,
   GalaxyScene,
   HUD_H,
@@ -75,7 +76,10 @@ export function GalaxyPrototype() {
 
   return (
     <GameProvider game={proto.game} onFrame={proto.onFrame}>
-      <div className="gx-root" style={{ ['--header-height' as string]: `${HUD_H}px` }}>
+      <div
+        className="gx-root"
+        style={{ ['--header-height' as string]: `${HUD_H}px` }}
+      >
         <div className="gx-turn" ref={journey?.ref('turnWrap')}>
           <div className="gx-cube" ref={journey?.ref('cube')}>
             <div className="gx-stage" ref={journey?.ref('stage')}>
@@ -92,8 +96,10 @@ export function GalaxyPrototype() {
           </div>
         </div>
         {journey && <Places journey={journey} chrome={chrome} />}
-        {scene && ui && journey && <Hud scene={scene} ui={ui} journey={journey} />}
-        <div className="gx-fly" ref={journey?.ref('fly')} />
+        {scene && ui && journey && (
+          <Hud scene={scene} ui={ui} journey={journey} />
+        )}
+        <div className="gx-flylayer" ref={journey?.ref('fly')} />
         {scene && ui && chrome && journey && (
           <PillWhenAllowed journey={journey}>
             <ScenarioPill scene={scene} ui={ui} />
@@ -117,10 +123,10 @@ function PillWhenAllowed({
   return ui.place === 'map' || ui.place === 'debrief' ? <>{children}</> : null;
 }
 
-function BayMount({ journey }: { journey: Journey }) {
+const BayMount = memo(function BayMount({ journey }: { journey: Journey }) {
   const ui = useJourney(journey);
-  return ui.hangar ? <BayFace journey={journey} /> : null;
-}
+  return <BayFace journey={journey} open={ui.hangar} />;
+});
 
 // ---------- HUD strip ----------
 
@@ -264,13 +270,24 @@ function FuelGauge({ ui }: { ui: UiState }) {
 
 // ---------- The card pinned to the selection ----------
 
-const CARD_W = 268;
-
 function Card({ scene, ui }: { scene: GalaxyScene; ui: UiState }) {
   const wrap = useRef<HTMLDivElement | null>(null);
   const inner = useRef<HTMLDivElement | null>(null);
   const [side, setSide] = useState<'right' | 'left'>('right');
   const sideRef = useRef(side);
+  // The card's height, kept by a ResizeObserver: reading offsetHeight every
+  // frame forced a layout each frame.
+  const height = useRef(0);
+  useEffect(() => {
+    const card = inner.current;
+    if (!card) return;
+    height.current = card.offsetHeight;
+    const ro = new ResizeObserver(() => {
+      height.current = card.offsetHeight;
+    });
+    ro.observe(card);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     return scene.onFrame(() => {
@@ -281,23 +298,24 @@ function Card({ scene, ui }: { scene: GalaxyScene; ui: UiState }) {
       const W = window.innerWidth;
       const H = window.innerHeight;
       const gap = Math.max(a.r * 1.75, 26) + 22;
-      const h = card.offsetHeight;
-      let s = sideRef.current;
+      const h = height.current;
+      // The side (and height) the framing chose, clear of the Waypoint's
+      // neighbours, unless it runs off the window.
+      const place =
+        a.zoom === 'system'
+          ? scene.cardPlace(scene.ui.waypoint)
+          : { side: sideRef.current, hang: 0.5 };
+      let s = place.side;
       if (s === 'right' && a.x + gap + CARD_W > W - 12) s = 'left';
-      else if (
-        s === 'left' &&
-        a.x - gap - CARD_W < 12 &&
-        a.x + gap + CARD_W <= W - 12
-      )
-        s = 'right';
+      else if (s === 'left' && a.x - gap - CARD_W < 12) s = 'right';
       if (s !== sideRef.current) {
         sideRef.current = s;
         setSide(s);
       }
       const x = s === 'right' ? a.x + gap : a.x - gap - CARD_W;
       const minY = HUD_H + 10;
-      const maxY = H - h - 12;
-      const y = Math.max(minY, Math.min(maxY, a.y - h / 2));
+      const maxY = scene.cardFloor() - h;
+      const y = Math.max(minY, Math.min(maxY, a.y - h * place.hang));
       el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
       card.style.setProperty('--lead-y', `${Math.round(a.y - y)}px`);
     });

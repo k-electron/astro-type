@@ -4,8 +4,8 @@
  * a whoosh for a flight, a soft click for a panel, and a tiny tick as a Star
  * or a Credit lands. The HUD's sound button mutes them.
  *
- * The AudioContext starts on the first key or click (browsers allow sound
- * only after one).
+ * The AudioContext is made at load and starts on the first key or click
+ * (browsers allow sound only after one).
  */
 class TransitionSounds {
   private ctx: AudioContext | null = null;
@@ -16,9 +16,13 @@ class TransitionSounds {
   readonly log: { name: string; at: number }[] = [];
 
   constructor() {
+    // Made at load, suspended: opening the audio device took ~90 ms on the
+    // main thread, a hitch in whichever flight the first key started.
+    // The first key or click only resumes it, which is cheap.
+    this.ensure();
     const unlock = () => {
       this.ensure();
-      void this.ctx?.resume();
+      if (this.ctx?.state === 'suspended') void this.ctx.resume();
     };
     window.addEventListener('pointerdown', unlock, { capture: true });
     window.addEventListener('keydown', unlock, { capture: true });

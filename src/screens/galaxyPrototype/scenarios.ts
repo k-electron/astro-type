@@ -178,7 +178,13 @@ export const SCENARIOS: Record<string, Profile> = {
     },
   },
   'debrief-waypoint': {
-    stars: { ...filled(1, 8, [3, 2, 2, 3, 2, 2, 3, 2]), 9: 3, 10: 2, 11: 2, 12: 1 },
+    stars: {
+      ...filled(1, 8, [3, 2, 2, 3, 2, 2, 3, 2]),
+      9: 3,
+      10: 2,
+      11: 2,
+      12: 1,
+    },
     credits: 1385,
     current: 12,
     fixed: [],

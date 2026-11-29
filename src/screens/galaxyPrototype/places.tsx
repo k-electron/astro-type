@@ -9,8 +9,8 @@
  * transform and opacity each frame.
  */
 import { RotateCcw, Map as MapIcon, Play, X } from 'lucide-react';
-import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { useGame } from '../../app/useGame';
+import { memo, useEffect, useRef, useSyncExternalStore } from 'react';
+import { GameProvider, useGame } from '../../app/useGame';
 import { useGameState } from '../../app/useGameState';
 import { PixiActionDeck } from '../../deck/PixiActionDeck';
 import { rhythmBand } from '../../game/rules';
@@ -22,16 +22,38 @@ import { RunDetails } from '../RunDetails';
 import { roundDown } from '../roundDown';
 import { TextPromptStream } from '../TextPromptStream';
 import { paintBay } from './bay';
-import { COPILOT_LEFT, COPILOT_SIZE, HUD_H } from './GalaxyScene';
-import type { DebriefModel, Journey, JourneyUi } from './journey';
+import { debriefBox, HUD_H } from './GalaxyScene';
+import type { DebriefModel, Journey, JourneyUi, PlaceLayer } from './journey';
 import { SECTORS, waypoint } from './path';
 
 export function useJourney(journey: Journey): JourneyUi {
   return useSyncExternalStore(journey.subscribe, journey.getUi);
 }
 
-/** The layers above the map (not the bay: it is a face of the turning cube). */
-export function Places({
+/** A place's real screens read the place's own view of the game (frozen as it leaves). */
+function PlaceGame({
+  journey,
+  layer,
+  children,
+}: {
+  journey: Journey;
+  layer: PlaceLayer;
+  children: React.ReactNode;
+}) {
+  return (
+    <GameProvider game={journey.gameFor(layer)} onFrame={journey.proto.onFrame}>
+      {children}
+    </GameProvider>
+  );
+}
+
+/**
+ * The layers above the map (not the bay: it is a face of the turning cube).
+ * Memoised: the map's own state changes every move (busy, the card, the
+ * Co-pilot); only the journey's should re-render the places (a Debrief's
+ * charts took ~40 ms to render again).
+ */
+export const Places = memo(function Places({
   journey,
   chrome,
 }: {
@@ -41,10 +63,22 @@ export function Places({
   const ui = useJourney(journey);
   return (
     <>
-      {ui.run && <RunLayer journey={journey} />}
-      {ui.pause && <PauseLayer journey={journey} />}
-      {ui.analytics && <AnalyticsLayer journey={journey} />}
-      {ui.freeFlight && <FreeFlightLayer journey={journey} />}
+      {(ui.warm || ui.run) && <RunLayer journey={journey} shown={ui.run} />}
+      {ui.pause && (
+        <PlaceGame journey={journey} layer="pause">
+          <PauseLayer journey={journey} />
+        </PlaceGame>
+      )}
+      {ui.analytics && (
+        <PlaceGame journey={journey} layer="analytics">
+          <AnalyticsLayer journey={journey} />
+        </PlaceGame>
+      )}
+      {ui.freeFlight && (
+        <PlaceGame journey={journey} layer="free-flight">
+          <FreeFlightLayer journey={journey} />
+        </PlaceGame>
+      )}
       {ui.debrief && (
         <DebriefPanel
           key={ui.debrief.id}
@@ -55,33 +89,44 @@ export function Places({
       )}
     </>
   );
-}
+});
 
 // ---------- The Run: the real Flight Deck ----------
 
-function RunLayer({ journey }: { journey: Journey }) {
+/**
+ * Mounted from load, unseen and out of reach until a Run: its first layout,
+ * and the Action Deck's first draw, happen at load, not in the first flight.
+ */
+function RunLayer({ journey, shown }: { journey: Journey; shown: boolean }) {
   return (
-    <div className="gx-run" ref={journey.ref('run')} style={{ opacity: 0 }}>
-      <div className="gx-run-col" style={{ top: HUD_H }}>
-        <div ref={journey.ref('runHud')} style={{ opacity: 0 }}>
-          <RunHud />
+    <PlaceGame journey={journey} layer="run">
+      <div
+        className="gx-run"
+        ref={journey.ref('run')}
+        inert={!shown}
+        style={{ opacity: 0, visibility: shown ? 'visible' : 'hidden' }}
+      >
+        <div className="gx-run-col" style={{ top: HUD_H }}>
+          <div ref={journey.ref('runHud')} style={{ opacity: 0 }}>
+            <RunHud />
+          </div>
+          <div
+            ref={journey.ref('runText')}
+            style={{ opacity: 0, transformOrigin: '50% 50%' }}
+          >
+            <TextPromptStream />
+          </div>
+          <div
+            ref={journey.ref('runDeck')}
+            className="gx-run-deck"
+            style={{ opacity: 0 }}
+          >
+            <PixiActionDeck />
+          </div>
         </div>
-        <div
-          ref={journey.ref('runText')}
-          style={{ opacity: 0, transformOrigin: '50% 50%' }}
-        >
-          <TextPromptStream />
-        </div>
-        <div
-          ref={journey.ref('runDeck')}
-          className="gx-run-deck"
-          style={{ opacity: 0 }}
-        >
-          <PixiActionDeck />
-        </div>
+        <div className="gx-form-ring" ref={journey.ref('runRing')} />
       </div>
-      <div className="gx-form-ring" ref={journey.ref('runRing')} />
-    </div>
+    </PlaceGame>
   );
 }
 
@@ -89,8 +134,9 @@ function RunLayer({ journey }: { journey: Journey }) {
 
 function PauseLayer({ journey }: { journey: Journey }) {
   const { send } = useGame();
-  const { title, typed, length } = useGameState((s) => ({
+  const { title, subtitle, typed, length } = useGameState((s) => ({
     title: s.run.stage.title,
+    subtitle: s.run.stage.subtitle,
     typed: s.run.currentCharIndex,
     length: s.run.stage.sampleText.length,
   }));
@@ -103,6 +149,7 @@ function PauseLayer({ journey }: { journey: Journey }) {
       >
         <div className="gx-eyebrow">Flight paused</div>
         <h3>{title}</h3>
+        <p className="gx-dim gx-pause-sub">{subtitle}</p>
         <div className="gx-pause-progress">
           <span style={{ width: `${(typed / Math.max(1, length)) * 100}%` }} />
         </div>
@@ -138,14 +185,24 @@ function PauseLayer({ journey }: { journey: Journey }) {
 
 // ---------- The Hangar: the ship's bay, a face of the cube ----------
 
-export function BayFace({ journey }: { journey: Journey }) {
+/**
+ * The bay is mounted (and painted) from load, a face of the cube turned away
+ * from the view; the real Hangar mounts in it when the Hangar opens.
+ */
+export function BayFace({
+  journey,
+  open,
+}: {
+  journey: Journey;
+  open: boolean;
+}) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     if (canvas.current)
       paintBay(canvas.current, window.innerWidth, window.innerHeight);
   }, []);
   return (
-    <div className="gx-bay" ref={journey.ref('bay')}>
+    <div className="gx-bay" ref={journey.ref('bay')} inert={!open}>
       <canvas ref={canvas} className="gx-bay-canvas" />
       <div className="gx-bay-sign gx-mono" style={{ top: HUD_H + 14 }}>
         HANGAR · BAY 01
@@ -155,7 +212,11 @@ export function BayFace({ journey }: { journey: Journey }) {
         ref={journey.ref('hangarPanel')}
         style={{ opacity: 0 }}
       >
-        <Hangar />
+        {open && (
+          <PlaceGame journey={journey} layer="hangar">
+            <Hangar />
+          </PlaceGame>
+        )}
       </div>
     </div>
   );
@@ -212,7 +273,9 @@ function AnalyticsLayer({ journey }: { journey: Journey }) {
 function FreeFlightLayer({ journey }: { journey: Journey }) {
   return (
     <div className="gx-ff" ref={journey.ref('ff')} style={{ opacity: 0 }}>
-      <div className="gx-ff-swirl" />
+      <div className="gx-ff-swirl-wrap" ref={journey.ref('ffSwirl')}>
+        <div className="gx-ff-swirl" />
+      </div>
       <div
         className="gx-place gx-ff-panel"
         ref={journey.ref('ffPanel')}
@@ -226,21 +289,9 @@ function FreeFlightLayer({ journey }: { journey: Journey }) {
 
 // ---------- The Debrief, over the map ----------
 
-/** Where the panel goes: right of the Co-pilot's bubble, under the HUD. */
+/** Where the panel goes: right of the Co-pilot's bubble, under the HUD (the camera frames the system left of it). */
 function panelBox(chrome: boolean): React.CSSProperties {
-  const W = window.innerWidth;
-  const left0 = COPILOT_LEFT + COPILOT_SIZE + 12 + Math.min(370, W - 140) + 22;
-  const right = 22;
-  const maxW = 1120;
-  const avail = W - left0 - right;
-  const width = Math.min(maxW, avail);
-  const left = left0 + (avail - width) / 2;
-  return {
-    left,
-    width,
-    top: HUD_H + 14,
-    bottom: chrome ? 62 : 18,
-  };
+  return debriefBox(window.innerWidth, chrome);
 }
 
 function DebriefPanel({
@@ -290,7 +341,12 @@ function DebriefPanel({
       </header>
       <section className="gx-db-hero">
         {model.kind === 'waypoint' && w && (
-          <StarsBlock model={model} journey={journey} wpm2={w.wpm2} wpm3={w.wpm3} />
+          <StarsBlock
+            model={model}
+            journey={journey}
+            wpm2={w.wpm2}
+            wpm3={w.wpm3}
+          />
         )}
         {model.kind === 'detour' && model.detour && (
           <DetourBlock model={model} journey={journey} />
@@ -307,14 +363,25 @@ function DebriefPanel({
           </div>
         )}
         <div className="gx-db-stats">
-          <Stat label="Speed" value={`${roundDown(r.wpm)}`} unit="WPM" tone="cyan" />
+          <Stat
+            label="Speed"
+            value={`${roundDown(r.wpm)}`}
+            unit="WPM"
+            tone="cyan"
+          />
           <Stat
             label="Accuracy"
             value={`${roundDown(r.accuracy)}`}
             unit="%"
             tone="green"
           />
-          <Stat label="Rhythm" value={`${r.rhythm}`} unit="%" tone="violet" sub={band} />
+          <Stat
+            label="Rhythm"
+            value={`${r.rhythm}`}
+            unit="%"
+            tone="violet"
+            sub={band}
+          />
           <div className="gx-stat" ref={journey.ref('dcredits')}>
             <span className="gx-stat-label">Credits</span>
             <span className="gx-stat-value gx-gold">
@@ -454,7 +521,10 @@ function DetourBlock({
             return (
               // biome-ignore lint/suspicious/noArrayIndexKey: fixed boxes
               <div key={i} className={cls}>
-                <span className="gx-box-fill" style={{ height: `${pct ?? 0}%` }} />
+                <span
+                  className="gx-box-fill"
+                  style={{ height: `${pct ?? 0}%` }}
+                />
                 <span className="gx-box-pct gx-mono">
                   {pct !== null ? `${pct}%` : ''}
                 </span>
@@ -472,14 +542,20 @@ function DetourBlock({
             <div className="gx-ba-row">
               <span className="gx-mono gx-dim">before</span>
               <span className="gx-ba-track">
-                <span className="gx-ba-fill gx-ba-before" style={{ width: `${d.before}%` }} />
+                <span
+                  className="gx-ba-fill gx-ba-before"
+                  style={{ width: `${d.before}%` }}
+                />
               </span>
               <b className="gx-mono">{d.before}%</b>
             </div>
             <div className="gx-ba-row">
               <span className="gx-mono">after</span>
               <span className="gx-ba-track">
-                <span className="gx-ba-fill gx-ba-after" style={{ width: `${d.pct}%` }} />
+                <span
+                  className="gx-ba-fill gx-ba-after"
+                  style={{ width: `${d.pct}%` }}
+                />
               </span>
               <b className="gx-mono gx-tone-green">{d.pct}%</b>
             </div>

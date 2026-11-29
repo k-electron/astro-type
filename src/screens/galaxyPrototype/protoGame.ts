@@ -28,6 +28,8 @@ import {
 import { createMemoryStorage } from '../../../tests/shared/memoryStorage';
 import { asCurrentSave } from '../../../tests/shared/saves';
 import { localDay } from '../../game/clock';
+import { exportBackup } from '../../game/save';
+import type { PlayerProfile } from '../../game/schemas';
 import raw from './path.json';
 import { rng } from './textures';
 
@@ -37,6 +39,8 @@ export interface ProtoGame {
   /** Hold the Run clock still (during a transition), or let it run. */
   hold(on: boolean): void;
   readonly held: boolean;
+  /** Set the Profile's Credits (a scenario's, or what landed in cargo): one source of truth. */
+  setCredits(credits: number): void;
   destroy(): void;
 }
 
@@ -81,6 +85,14 @@ export function createProtoGame(credits: number): ProtoGame {
     },
     get held() {
       return held;
+    },
+    setCredits: (credits) => {
+      const profile = game.getState().profile;
+      if (profile.totalCredits === credits) return;
+      const result = game.importBackup(
+        exportBackup({ ...profile, totalCredits: credits } as PlayerProfile),
+      );
+      if (!result.ok) console.warn('[prototype game]', result.message);
     },
     destroy: () => {
       stopLoop();

@@ -4,7 +4,11 @@
  * deep hangar in one-point perspective, with a grid floor, light strips
  * along the ceiling, wall ribs, a lit bay door at the back and hazard edges.
  */
-export function paintBay(canvas: HTMLCanvasElement, w: number, h: number): void {
+export function paintBay(
+  canvas: HTMLCanvasElement,
+  w: number,
+  h: number,
+): void {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);
@@ -47,24 +51,57 @@ export function paintBay(canvas: HTMLCanvasElement, w: number, h: number): void 
   const ceil = g.createLinearGradient(0, 0, 0, by0);
   ceil.addColorStop(0, '#0b1426');
   ceil.addColorStop(1, '#16223b');
-  quad([[0, 0], [w, 0], [bx1, by0], [bx0, by0]], ceil);
+  quad(
+    [
+      [0, 0],
+      [w, 0],
+      [bx1, by0],
+      [bx0, by0],
+    ],
+    ceil,
+  );
   const floor = g.createLinearGradient(0, by1, 0, h);
   floor.addColorStop(0, '#13203a');
   floor.addColorStop(1, '#050a16');
-  quad([[0, h], [w, h], [bx1, by1], [bx0, by1]], floor);
+  quad(
+    [
+      [0, h],
+      [w, h],
+      [bx1, by1],
+      [bx0, by1],
+    ],
+    floor,
+  );
   const left = g.createLinearGradient(0, 0, bx0, 0);
   left.addColorStop(0, '#070e1e');
   left.addColorStop(1, '#122039');
-  quad([[0, 0], [bx0, by0], [bx0, by1], [0, h]], left);
+  quad(
+    [
+      [0, 0],
+      [bx0, by0],
+      [bx0, by1],
+      [0, h],
+    ],
+    left,
+  );
   const right = g.createLinearGradient(w, 0, bx1, 0);
   right.addColorStop(0, '#070e1e');
   right.addColorStop(1, '#122039');
-  quad([[w, 0], [bx1, by0], [bx1, by1], [w, h]], right);
+  quad(
+    [
+      [w, 0],
+      [bx1, by0],
+      [bx1, by1],
+      [w, h],
+    ],
+    right,
+  );
 
   // A point on the room, from the back wall's edge (d = 0) to the screen's (d = 1).
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
   // Depth goes as 1/z: rings closer together toward the back.
-  const depth = (i: number, n: number) => (1 - 1 / (1 + (i / n) * 5)) / (1 - 1 / 6);
+  const depth = (i: number, n: number) =>
+    (1 - 1 / (1 + (i / n) * 5)) / (1 - 1 / 6);
 
   // Floor grid.
   g.lineWidth = 1;
@@ -164,10 +201,23 @@ export function paintBay(canvas: HTMLCanvasElement, w: number, h: number): void 
     g.fillStyle = `rgba(255,255,255,${0.2 + rand() * 0.8})`;
     const r = rand() * 1.2 + 0.3;
     g.beginPath();
-    g.arc(bx0 + 8 + rand() * (bw - 16), by0 + 8 + rand() * (bh - 16), r, 0, Math.PI * 2);
+    g.arc(
+      bx0 + 8 + rand() * (bw - 16),
+      by0 + 8 + rand() * (bh - 16),
+      r,
+      0,
+      Math.PI * 2,
+    );
     g.fill();
   }
-  const neb = g.createRadialGradient(bx1 - bw * 0.3, by0 + bh * 0.4, 0, bx1 - bw * 0.3, by0 + bh * 0.4, bw * 0.5);
+  const neb = g.createRadialGradient(
+    bx1 - bw * 0.3,
+    by0 + bh * 0.4,
+    0,
+    bx1 - bw * 0.3,
+    by0 + bh * 0.4,
+    bw * 0.5,
+  );
   neb.addColorStop(0, 'rgba(168, 85, 247, 0.35)');
   neb.addColorStop(1, 'rgba(168, 85, 247, 0)');
   g.fillStyle = neb;
@@ -199,7 +249,14 @@ export function paintBay(canvas: HTMLCanvasElement, w: number, h: number): void 
   g.restore();
 
   // A vignette, so the panel in front reads.
-  const vig = g.createRadialGradient(vx, vy, Math.min(w, h) * 0.2, vx, vy, Math.max(w, h) * 0.75);
+  const vig = g.createRadialGradient(
+    vx,
+    vy,
+    Math.min(w, h) * 0.2,
+    vx,
+    vy,
+    Math.max(w, h) * 0.75,
+  );
   vig.addColorStop(0, 'rgba(2, 6, 23, 0)');
   vig.addColorStop(1, 'rgba(2, 6, 23, 0.7)');
   g.fillStyle = vig;

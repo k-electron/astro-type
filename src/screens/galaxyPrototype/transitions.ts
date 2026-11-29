@@ -18,6 +18,8 @@ export interface TransitionRecord {
   /** Frame work: our update plus the render call, on the main thread. */
   worstWorkMs: number;
   p95WorkMs: number;
+  /** The first frame intervals, for finding a first-frame hitch. */
+  head: number[];
 }
 
 interface Running {
@@ -31,6 +33,8 @@ interface Running {
   record: boolean;
   /** A sequence has no duration of its own: it ends when its function returns. */
   open: boolean;
+  /** Does it hold the input lock? A free tween (a flyer still landing) does not. */
+  locks: boolean;
 }
 
 function percentile(xs: number[], p: number): number {
@@ -42,6 +46,8 @@ function percentile(xs: number[], p: number): number {
 export class Transitions {
   private running: Running[] = [];
   private locks = 0;
+  /** Moves the game already made whose transition hasn't started yet (see `reserve`). */
+  private pending = 0;
   readonly records: TransitionRecord[] = [];
   private generation = 0;
   private now = performance.now();
@@ -50,14 +56,47 @@ export class Transitions {
 
   /** Is any transition playing? Input is dropped while it is. */
   get busy(): boolean {
-    return this.locks > 0 || this.running.some((r) => !r.open);
+    return this.pending > 0 || this.playing;
   }
 
-  /** Resolves on the first frame no transition plays. */
+  /** Is a transition playing now (not counting reserved ones)? */
+  private get playing(): boolean {
+    return this.locks > 0 || this.running.some((r) => !r.open && r.locks);
+  }
+
+  /**
+   * Hold the lock from now until the returned release is called: the game
+   * has moved (a Run's last key), and its transition starts on a later frame.
+   * No key slips in between.
+   */
+  reserve(): () => void {
+    this.pending++;
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.pending = Math.max(0, this.pending - 1);
+    };
+  }
+
+  /** Resolves once nothing at all plays, free tweens (flyers) included, for a few frames. */
+  whenQuiet(frames = 6): Promise<void> {
+    return new Promise((resolve) => {
+      let calm = 0;
+      const check = () => {
+        calm = this.running.length === 0 && this.pending === 0 ? calm + 1 : 0;
+        if (calm >= frames) resolve();
+        else requestAnimationFrame(check);
+      };
+      check();
+    });
+  }
+
+  /** Resolves on the first frame no transition plays (reserved ones aside). */
   whenIdle(): Promise<void> {
     return new Promise((resolve) => {
       const check = () =>
-        this.busy ? requestAnimationFrame(check) : resolve();
+        this.playing ? requestAnimationFrame(check) : resolve();
       check();
     });
   }
@@ -76,6 +115,7 @@ export class Transitions {
     ms: number,
     update: (t: number) => void,
     record = true,
+    locks = true,
   ): Promise<boolean> {
     return new Promise((resolve) => {
       update(0);
@@ -89,8 +129,27 @@ export class Transitions {
         works: [],
         record,
         open: false,
+        locks,
       });
     });
+  }
+
+  /**
+   * A tween that does not hold the input lock: something still settling after
+   * the place is live (a Star or Credit still flying into the HUD). The player
+   * can act; it carries on, or a new scenario cancels it.
+   */
+  free(
+    name: string,
+    ms: number,
+    update: (t: number) => void,
+  ): Promise<boolean> {
+    return this.tween(name, ms, update, true, false);
+  }
+
+  /** Wait without holding the lock. */
+  wait(ms: number): Promise<boolean> {
+    return this.tween('wait', ms, () => {}, false, false);
   }
 
   /** Wait, holding the lock. */
@@ -118,6 +177,7 @@ export class Transitions {
       works: [],
       record: true,
       open: true,
+      locks: true,
     };
     this.running.push(seq);
     this.locks++;
@@ -139,6 +199,7 @@ export class Transitions {
     const was = this.running;
     this.running = [];
     this.locks = 0;
+    this.pending = 0;
     for (const r of was) r.resolve(false);
   }
 
@@ -181,6 +242,7 @@ export class Transitions {
       avgMs: round(iv.reduce((a, b) => a + b, 0) / iv.length),
       worstWorkMs: round(Math.max(...wk)),
       p95WorkMs: round(percentile(wk, 0.95)),
+      head: iv.slice(0, 10).map(round),
     });
     if (this.records.length > 200) this.records.shift();
   }
