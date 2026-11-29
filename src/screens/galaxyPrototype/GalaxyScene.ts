@@ -74,6 +74,7 @@ import {
   holeDiscTexture,
   holeTexture,
   lensTexture,
+  softRingTexture,
   streakTexture,
   holoFaceTexture,
   holoFrameTexture,
@@ -607,6 +608,7 @@ export class GalaxyScene {
       hole: holeTexture(),
       holeDisc: holeDiscTexture(),
       lens: lensTexture(),
+      softRing: softRingTexture(),
       streak: streakTexture(),
       reticle: reticleTexture(),
       pip: starPipTexture(),
@@ -702,6 +704,7 @@ export class GalaxyScene {
       {
         disc: this.tex.holeDisc,
         lens: this.tex.lens,
+        softRing: this.tex.softRing,
         shadow: this.tex.hole,
         glow: this.tex.glow,
       },
@@ -1554,7 +1557,9 @@ export class GalaxyScene {
       v.label.visible = la > 0.01;
       if (v.label.visible) {
         const selected =
-          this.ui.zoom === 'galaxy' && this.ui.sector === v.sector.index;
+          this.ui.zoom === 'galaxy' &&
+          !this.ui.hole &&
+          this.ui.sector === v.sector.index;
         v.label.alpha = la * (selected ? 1 : 0.86);
         v.hint.visible = selected && this.ui.cardShown;
         v.hint.alpha = 0.75 + 0.25 * Math.sin(t * 3);

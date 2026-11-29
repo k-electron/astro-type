@@ -33,6 +33,19 @@ function rgba(hex: string, a: number): string {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
 
+/** Fade a painted canvas to transparent toward its edges (a round mask, full inside 55% of the radius). */
+function fadeEdges(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const r = Math.min(w, h) / 2;
+  const g = ctx.createRadialGradient(w / 2, h / 2, r * 0.55, w / 2, h / 2, r);
+  g.addColorStop(0, 'rgba(0,0,0,1)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
 function mix(a: string, b: string, t: number): string {
   const na = Number.parseInt(a.slice(1), 16);
   const nb = Number.parseInt(b.slice(1), 16);
@@ -625,6 +638,9 @@ export function nebulaTexture(seed: number): Texture {
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, 512, 512);
     }
+    // Blobs reach past the canvas: fade it all to nothing before the edge,
+    // or a scaled cloud shows a hard straight cut.
+    fadeEdges(ctx, 512, 512);
   });
 }
 
@@ -662,6 +678,20 @@ export function galaxyTextures(
         ctx.fill();
       }
     }
+    // No hard square edge however far out the camera pulls.
+    const edge = ctx.createRadialGradient(
+      size / 2,
+      size / 2,
+      size * 0.4,
+      size / 2,
+      size / 2,
+      size * 0.5,
+    );
+    edge.addColorStop(0, 'rgba(0,0,0,1)');
+    edge.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.fillStyle = edge;
+    ctx.fillRect(0, 0, size, size);
   });
   const dust = canvasTexture(size, size, (ctx) => {
     for (let which = 0; which < 2; which++) {
@@ -916,5 +946,23 @@ export function auroraTexture(): Texture {
       ctx.closePath();
       ctx.fill();
     }
+  });
+}
+
+/**
+ * The photon ring for the fall: a soft band of light with no hard stroke,
+ * so it stays smooth magnified fifty times (the lens texture's thin stroke
+ * shows its pixels). Ring at 216 px of 256, fading to nothing either side.
+ */
+export function softRingTexture(): Texture {
+  return canvasTexture(512, 512, (ctx) => {
+    const g = ctx.createRadialGradient(256, 256, 150, 256, 256, 256);
+    g.addColorStop(0, 'rgba(255,237,213,0)');
+    g.addColorStop(0.45, 'rgba(253,186,116,0.25)');
+    g.addColorStop(0.62, 'rgba(255,247,237,0.95)');
+    g.addColorStop(0.78, 'rgba(244,114,182,0.3)');
+    g.addColorStop(1, 'rgba(139,92,246,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 512);
   });
 }

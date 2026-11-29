@@ -316,7 +316,8 @@ export class StarField {
       this.aurora.alpha = look.aurora * (0.8 + 0.2 * Math.sin(tt * 0.7));
       this.aurora.position.set(
         -w * 0.125 + Math.sin(tt * 0.23) * w * 0.08,
-        h * 0.02 + Math.sin(tt * 0.31) * 10,
+        // Across the middle, where the Action Deck's stage lets it show.
+        h * 0.3 + Math.sin(tt * 0.31) * 10,
       );
     }
     this.violet.visible = look.violet > 0.003;

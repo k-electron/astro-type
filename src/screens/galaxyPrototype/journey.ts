@@ -163,6 +163,8 @@ export class Journey {
   /** Where the camera is: on the map, dived into a Waypoint, or fallen into the black hole. */
   private pose: 'map' | 'dived' | 'fallen' = 'map';
   private debriefId = 0;
+  /** The deck panel's clearing now (0..1), as last written. */
+  private clear = -1;
   private stopGame: (() => void) | null = null;
   private generation = 0;
   /** The game's snapshot before its last change (what a leaving place still shows). */
@@ -199,6 +201,17 @@ export class Journey {
             ? 'debrief'
             : 'pass',
     };
+    // A Run's warp clears the deck's panel (see journey.css): written only when it changes.
+    scene.onFrame(() => {
+      const el = this.els.get('run');
+      if (!el) return;
+      const sp = scene.runSpeedNow();
+      const clear = this.ui.run ? Math.round(sp.warp * sp.sky * 50) / 50 : 0;
+      if (clear !== this.clear) {
+        this.clear = clear;
+        el.style.setProperty('--gx-clear', String(clear));
+      }
+    });
     // Clicks and scrolls during a transition are dropped too, whatever they land on.
     for (const type of ['pointerdown', 'mousedown', 'click', 'wheel'])
       window.addEventListener(type, this.dropPointer, {
@@ -529,8 +542,9 @@ export class Journey {
     await scene.transitions.sequence('run-in', async (alive) => {
       scene.patch({ cardShown: false });
       scene.say(null);
-      // The Flight Deck is already mounted, unseen: put it in place.
-      this.set({ run: true, place: 'run' });
+      // The Flight Deck is already mounted, unseen (or mounts now, if the
+      // warm-up hasn't run yet): put it in place. It stays mounted after.
+      this.set({ run: true, place: 'run', warm: true });
       await this.mounted('run', 'runText', 'runHud', 'runDeck');
       if (!alive()) return;
       this.resetRunLayer();
@@ -1329,7 +1343,7 @@ export class Journey {
     await this.scene.transitions.sequence(
       'free-flight-launch',
       async (alive) => {
-        this.set({ run: true });
+        this.set({ run: true, warm: true });
         await this.mounted('run', 'runText', 'runHud', 'runDeck');
         if (!alive()) return;
         this.resetRunLayer();
@@ -1598,10 +1612,17 @@ export class Journey {
    * Once the map is first at rest: the Action Deck's PixiJS Application
    * starts (its context and shaders) and the Flight Deck mounts, unseen, so
    * neither the opening nor the first Run pays for them mid-flight.
+   *
+   * It asks for the very session the Run layer's deck asks for (the same
+   * game view, the same frames), so it never replaces one: a Run started
+   * before the warm-up (Enter the moment the opening ends) mounts and starts
+   * the deck itself, and the warm-up that follows finds it and does nothing.
+   * (Asking with another game made a new session and destroyed the one the
+   * Run was drawing with: a blank deck for the rest of the session.)
    */
   private warmUp(): void {
     if (this.ui.warm) return;
-    getDeckSession({ game: this.proto.game, onFrame: this.proto.onFrame });
+    getDeckSession({ game: this.gameFor('run'), onFrame: this.proto.onFrame });
     this.set({ warm: true });
   }
 

@@ -1,240 +1,304 @@
 {
-  "1280x800": {
-    "galaxyIdle": {
-      "frames": 121,
-      "currentMs": 16.5,
-      "avgMs": 16.66,
-      "p95Ms": 18.2,
-      "worstMs": 18.6,
-      "avgWorkMs": 0.85,
-      "p95WorkMs": 1.4,
-      "worstWorkMs": 1.8
-    },
-    "jump": {
-      "dropped": 4,
-      "landed": {
-        "zoom": "system",
-        "sector": 1,
-        "waypoint": 9
-      },
-      "stats": [
-        {
-          "name": "opening-zoom",
-          "ms": 1800,
-          "avg": 16.66,
-          "p95": 18.1,
-          "worst": 19.9,
-          "at": 33
-        },
-        {
-          "name": "sector-flight",
-          "ms": 2500,
-          "avg": 16.67,
-          "p95": 18.2,
-          "worst": 18.6,
-          "at": 2267
-        },
-        {
-          "name": "opening",
-          "ms": 4967,
-          "avg": 16.67,
-          "p95": 18.3,
-          "worst": 19.9,
-          "at": 33
-        }
-      ]
-    },
-    "fall": {
-      "droppedIn": 3,
-      "placeIn": "free-flight",
-      "droppedOut": 3,
-      "after": {
-        "place": "map",
-        "zoom": "galaxy",
-        "hole": true
-      },
-      "stats": [
-        {
-          "name": "black-hole-fall",
-          "ms": 800,
-          "avg": 17.02,
-          "p95": 17.9,
-          "worst": 32.9,
-          "at": 83
-        },
-        {
-          "name": "free-flight-in",
-          "ms": 849,
-          "avg": 17.02,
-          "p95": 18.5,
-          "worst": 32.9,
-          "at": 117
-        },
-        {
-          "name": "black-hole-rise",
-          "ms": 720,
-          "avg": 16.71,
-          "p95": 18.3,
-          "worst": 18.6,
-          "at": 718
-        },
-        {
-          "name": "free-flight-out",
-          "ms": 848,
-          "avg": 16.7,
-          "p95": 18.3,
-          "worst": 18.6,
-          "at": 718
-        }
-      ]
-    },
-    "overdrive": {
-      "climb": [
-        [6, 0.16, 0],
-        [12, 0.31, 0],
-        [18, 0.36, 0],
-        [24, 0.54, 0.22],
-        [30, 1.47, 0.69],
-        [36, 2.06, 0.98],
-        [42, 2.1, 1],
-        [48, 2.1, 1]
-      ],
-      "frames": {
-        "frames": 120,
-        "currentMs": 16.6,
-        "avgMs": 16.68,
-        "p95Ms": 18.4,
-        "worstMs": 18.7,
-        "avgWorkMs": 0.53,
-        "p95WorkMs": 1,
-        "worstWorkMs": 1.1
-      },
-      "after": {
-        "speed": 0.6,
-        "warp": 0.23,
-        "sky": 1
-      },
-      "typed": 64
-    },
-    "errors": []
+ "1280x800": {
+  "galaxyIdle": {
+   "frames": 120,
+   "currentMs": 16.7,
+   "avgMs": 16.67,
+   "p95Ms": 18.2,
+   "worstMs": 18.7,
+   "avgWorkMs": 0.92,
+   "p95WorkMs": 1.4,
+   "worstWorkMs": 1.6
   },
-  "1920x1080": {
-    "galaxyIdle": {
-      "frames": 121,
-      "currentMs": 16.2,
-      "avgMs": 16.66,
-      "p95Ms": 18,
-      "worstMs": 18.6,
-      "avgWorkMs": 0.88,
-      "p95WorkMs": 1.4,
-      "worstWorkMs": 1.9
+  "jump": {
+   "dropped": 4,
+   "landed": {
+    "zoom": "system",
+    "sector": 1,
+    "waypoint": 9
+   },
+   "stats": [
+    {
+     "name": "opening-zoom",
+     "ms": 1800,
+     "avg": 16.55,
+     "p95": 18.3,
+     "worst": 18.6,
+     "at": 521
     },
-    "jump": {
-      "dropped": 4,
-      "landed": {
-        "zoom": "system",
-        "sector": 1,
-        "waypoint": 9
-      },
-      "stats": [
-        {
-          "name": "opening-zoom",
-          "ms": 1800,
-          "avg": 16.67,
-          "p95": 18.1,
-          "worst": 18.7,
-          "at": 401
-        },
-        {
-          "name": "sector-flight",
-          "ms": 2500,
-          "avg": 16.66,
-          "p95": 18.6,
-          "worst": 18.6,
-          "at": 1367
-        },
-        {
-          "name": "opening",
-          "ms": 4968,
-          "avg": 16.67,
-          "p95": 18.5,
-          "worst": 18.7,
-          "at": 401
-        }
-      ]
+    {
+     "name": "sector-flight",
+     "ms": 2500,
+     "avg": 16.66,
+     "p95": 18.1,
+     "worst": 18.6,
+     "at": 400
     },
-    "fall": {
-      "droppedIn": 3,
-      "placeIn": "free-flight",
-      "droppedOut": 3,
-      "after": {
-        "place": "map",
-        "zoom": "galaxy",
-        "hole": true
-      },
-      "stats": [
-        {
-          "name": "black-hole-fall",
-          "ms": 800,
-          "avg": 17.03,
-          "p95": 18.2,
-          "worst": 33,
-          "at": 134
-        },
-        {
-          "name": "free-flight-in",
-          "ms": 849,
-          "avg": 17.04,
-          "p95": 18.3,
-          "worst": 33,
-          "at": 168
-        },
-        {
-          "name": "black-hole-rise",
-          "ms": 720,
-          "avg": 16.67,
-          "p95": 16.9,
-          "worst": 17.9,
-          "at": 150
-        },
-        {
-          "name": "free-flight-out",
-          "ms": 831,
-          "avg": 16.67,
-          "p95": 17.9,
-          "worst": 18.1,
-          "at": 817
-        }
-      ]
+    {
+     "name": "opening",
+     "ms": 4972,
+     "avg": 16.63,
+     "p95": 18.2,
+     "worst": 18.6,
+     "at": 2705
+    }
+   ]
+  },
+  "fall": {
+   "droppedIn": 3,
+   "placeIn": "free-flight",
+   "droppedOut": 3,
+   "after": {
+    "place": "map",
+    "zoom": "galaxy",
+    "hole": true
+   },
+   "stats": [
+    {
+     "name": "black-hole-fall",
+     "ms": 800,
+     "avg": 16.67,
+     "p95": 18.4,
+     "worst": 18.7,
+     "at": 233
     },
-    "overdrive": {
-      "climb": [
-        [6, 0.16, 0],
-        [12, 0.31, 0],
-        [18, 0.36, 0],
-        [24, 0.54, 0.22],
-        [30, 1.51, 0.71],
-        [36, 2.06, 0.98],
-        [42, 2.1, 1],
-        [48, 2.1, 1]
-      ],
-      "frames": {
-        "frames": 121,
-        "currentMs": 16.7,
-        "avgMs": 16.67,
-        "p95Ms": 17.9,
-        "worstMs": 18.1,
-        "avgWorkMs": 0.45,
-        "p95WorkMs": 0.8,
-        "worstWorkMs": 1.4
-      },
-      "after": {
-        "speed": 0.6,
-        "warp": 0.23,
-        "sky": 1
-      },
-      "typed": 64
+    {
+     "name": "free-flight-in",
+     "ms": 866,
+     "avg": 17,
+     "p95": 18.7,
+     "worst": 35.8,
+     "at": 36
     },
-    "errors": []
-  }
+    {
+     "name": "black-hole-rise",
+     "ms": 720,
+     "avg": 16.67,
+     "p95": 17.6,
+     "worst": 18.3,
+     "at": 483
+    },
+    {
+     "name": "free-flight-out",
+     "ms": 830,
+     "avg": 16.67,
+     "p95": 17.6,
+     "worst": 18.3,
+     "at": 483
+    }
+   ]
+  },
+  "overdrive": {
+   "climb": [
+    [
+     6,
+     0.16,
+     0
+    ],
+    [
+     12,
+     0.31,
+     0
+    ],
+    [
+     18,
+     0.36,
+     0
+    ],
+    [
+     24,
+     0.54,
+     0.22
+    ],
+    [
+     30,
+     1.47,
+     0.69
+    ],
+    [
+     36,
+     2.06,
+     0.98
+    ],
+    [
+     42,
+     2.1,
+     1
+    ],
+    [
+     48,
+     2.1,
+     1
+    ]
+   ],
+   "frames": {
+    "frames": 120,
+    "currentMs": 16.7,
+    "avgMs": 16.67,
+    "p95Ms": 17.7,
+    "worstMs": 18.6,
+    "avgWorkMs": 0.37,
+    "p95WorkMs": 0.6,
+    "worstWorkMs": 0.7
+   },
+   "after": {
+    "speed": 0.59,
+    "warp": 0.22,
+    "sky": 1
+   },
+   "typed": 64
+  },
+  "errors": []
+ },
+ "1920x1080": {
+  "galaxyIdle": {
+   "frames": 120,
+   "currentMs": 16.7,
+   "avgMs": 16.67,
+   "p95Ms": 18.1,
+   "worstMs": 18.6,
+   "avgWorkMs": 0.87,
+   "p95WorkMs": 1.4,
+   "worstWorkMs": 1.5
+  },
+  "jump": {
+   "dropped": 4,
+   "landed": {
+    "zoom": "system",
+    "sector": 1,
+    "waypoint": 9
+   },
+   "stats": [
+    {
+     "name": "opening-zoom",
+     "ms": 1800,
+     "avg": 16.54,
+     "p95": 18.3,
+     "worst": 18.6,
+     "at": 253
+    },
+    {
+     "name": "sector-flight",
+     "ms": 2500,
+     "avg": 16.78,
+     "p95": 18.3,
+     "worst": 33.3,
+     "at": 1867
+    },
+    {
+     "name": "opening",
+     "ms": 4953,
+     "avg": 16.67,
+     "p95": 18.3,
+     "worst": 33.3,
+     "at": 4169
+    }
+   ]
+  },
+  "fall": {
+   "droppedIn": 3,
+   "placeIn": "free-flight",
+   "droppedOut": 3,
+   "after": {
+    "place": "map",
+    "zoom": "galaxy",
+    "hole": true
+   },
+   "stats": [
+    {
+     "name": "black-hole-fall",
+     "ms": 800,
+     "avg": 16.69,
+     "p95": 18.5,
+     "worst": 18.7,
+     "at": 551
+    },
+    {
+     "name": "free-flight-in",
+     "ms": 850,
+     "avg": 16.69,
+     "p95": 18.6,
+     "worst": 20.3,
+     "at": 20
+    },
+    {
+     "name": "black-hole-rise",
+     "ms": 720,
+     "avg": 16.67,
+     "p95": 18.3,
+     "worst": 18.3,
+     "at": 166
+    },
+    {
+     "name": "free-flight-out",
+     "ms": 833,
+     "avg": 16.67,
+     "p95": 18.3,
+     "worst": 18.3,
+     "at": 166
+    }
+   ]
+  },
+  "overdrive": {
+   "climb": [
+    [
+     6,
+     0.16,
+     0
+    ],
+    [
+     12,
+     0.31,
+     0
+    ],
+    [
+     18,
+     0.36,
+     0
+    ],
+    [
+     24,
+     0.54,
+     0.22
+    ],
+    [
+     30,
+     1.48,
+     0.69
+    ],
+    [
+     36,
+     2.06,
+     0.98
+    ],
+    [
+     42,
+     2.1,
+     1
+    ],
+    [
+     48,
+     2.1,
+     1
+    ]
+   ],
+   "frames": {
+    "frames": 121,
+    "currentMs": 16.6,
+    "avgMs": 16.67,
+    "p95Ms": 18.5,
+    "worstMs": 18.7,
+    "avgWorkMs": 0.3,
+    "p95WorkMs": 0.5,
+    "worstWorkMs": 1.6
+   },
+   "after": {
+    "speed": 0.6,
+    "warp": 0.23,
+    "sky": 1
+   },
+   "typed": 64
+  },
+  "errors": []
+ }
 }

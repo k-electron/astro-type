@@ -44,6 +44,8 @@ export interface HoleTextures {
   lens: Texture;
   shadow: Texture;
   glow: Texture;
+  /** A soft ring that takes over from the lens's thin stroke as the fall magnifies it. */
+  softRing: Texture;
 }
 
 export interface HoleFrame {
@@ -75,6 +77,7 @@ export class CentreHole {
   private readonly discGlow: Sprite;
   private readonly shadow: Sprite;
   private readonly lens: Sprite;
+  private readonly softRing: Sprite;
   private readonly infall: Infall[] = [];
   private readonly rand = rng(1234);
   private spin = 0;
@@ -138,12 +141,19 @@ export class CentreHole {
     this.lens.anchor.set(0.5);
     this.lens.blendMode = add;
     this.lens.scale.set(HOLE.shadow / 100);
+    // Its ring (216 px in a 512 texture, radius 256) on the photon ring (108 px per 100 of shadow).
+    this.softRing = new Sprite(tex.softRing);
+    this.softRing.anchor.set(0.5);
+    this.softRing.blendMode = add;
+    this.softRing.scale.set(((HOLE.shadow * 1.08) / 0.62 / 256) * 1);
+    this.softRing.alpha = 0;
     this.root.addChild(
       this.bulge,
       this.bulgeWarm,
       plane,
       this.shadow,
       this.lens,
+      this.softRing,
     );
     this.name = labels.name;
     this.sub = labels.sub;
@@ -196,9 +206,13 @@ export class CentreHole {
     this.discGlow.alpha = (0.4 + 0.08 * Math.sin(t * 1.3)) * disc;
     // The photon ring stays longest: falling in, you pass through it, a ring
     // of light rushing out past the edges of the view.
+    // The thin ring hands over to a soft one before it is magnified enough
+    // to show its pixels.
     this.lens.alpha =
-      (0.9 + 0.1 * Math.sin(t * 2.1) + 0.6 * smoothstep(0.3, 0.7, k)) *
-      (1 - smoothstep(0.8, 0.96, k));
+      (0.9 + 0.1 * Math.sin(t * 2.1)) * (1 - smoothstep(0.12, 0.3, k));
+    this.softRing.alpha =
+      1.4 * smoothstep(0.1, 0.3, k) * (1 - smoothstep(0.8, 0.96, k));
+    this.softRing.visible = this.softRing.alpha > 0.003;
     const glow = 1 - smoothstep(0.35, 0.6, k);
     this.bulge.alpha = (0.32 + 0.15 * this.hover) * glow;
     this.bulgeWarm.alpha = (0.3 + 0.05 * Math.sin(t * 0.9)) * glow;

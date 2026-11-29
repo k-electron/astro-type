@@ -766,3 +766,17 @@
   border-color: rgba(103, 232, 249, 0.45);
   opacity: 1;
 }
+
+/*
+ * Second iteration: the map's space shows through the Action Deck's big,
+ * mostly empty stage, so a Run's speed (and its Backdrop) can be seen at
+ * 1280 wide too. The real deck's panel is slate-950 at 80% with a blur; here
+ * it is lighter and sharp, and clears further as the warp rises (the journey
+ * sets --gx-clear, 0 at rest to 1 in Overdrive). The header bar, keys, hands
+ * and text keep their own fills.
+ */
+.gx-run-deck > div {
+  background-color: rgba(2, 6, 23, calc(0.5 - 0.22 * var(--gx-clear, 0))) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
