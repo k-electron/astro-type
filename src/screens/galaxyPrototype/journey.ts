@@ -682,7 +682,7 @@ export class Journey {
     const dive0 = scene.diveFade;
     const ok = await scene.tween(`${name}-pull`, ms, (t) => {
       const e = ease.inOutCubic(t);
-      if (this.pose === 'dived') {
+      if (this.pose === 'dived' || (view && this.pose === 'fallen')) {
         scene.camera = {
           x: from.x + (to.x - from.x) * e,
           y: from.y + (to.y - from.y) * e,
@@ -704,7 +704,8 @@ export class Journey {
       scene.setDim(dim0 + (dimTo - dim0) * e);
     });
     if (ok) {
-      if (this.pose === 'dived') scene.camera = to;
+      if (this.pose === 'dived' || (view && this.pose === 'fallen'))
+        scene.camera = to;
       this.pose = 'map';
     }
     return ok;
@@ -1125,7 +1126,16 @@ export class Journey {
     scene.holeAlpha = 1;
     scene.patch({ cardShown: true });
     scene.say(scene.ui.profile.copilot);
+    this.blurHud();
     await scene.tween('panel-in', 100, () => {});
+    // The real screen hands focus back to the HUD button as it unmounts.
+    this.blurHud();
+  }
+
+  /** No focus ring left on the HUD button that opened a place. */
+  private blurHud(): void {
+    const el = document.activeElement as HTMLElement | null;
+    if (el?.closest?.('.gx-hud')) el.blur();
   }
 
   // ---------- Analytics: the dashboard rises out of the console ----------
@@ -1245,8 +1255,15 @@ export class Journey {
           opacity: String(1 - p),
           transform: `scale(${1 - 0.6 * p}) rotate(${14 * p}deg)`,
         });
-        this.style('ff', { opacity: String(1 - smoothstep(0.15, 0.5, t)) });
-        scene.fall = 1 - ease.inOutCubic(clamp01((t - 0.08) / 0.92));
+        // The swirl inside spins out and stays until the hole's own disc is
+        // back around the view: no dark frames between them.
+        const sw = ease.inCubic(clamp01(t / 0.45));
+        this.style('ffSwirl', {
+          transform: `rotate(${140 * sw}deg) scale(${1 + 1.2 * sw})`,
+        });
+        this.style('ff', { opacity: String(1 - smoothstep(0.22, 0.45, t)) });
+        // Out of the core fast (the disc shows at once), then the map unswirls.
+        scene.fall = (1 - t) ** 2;
       });
       if (!ok || !alive()) return;
       this.set({ freeFlight: false });

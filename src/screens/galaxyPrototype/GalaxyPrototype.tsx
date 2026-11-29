@@ -31,7 +31,14 @@ import { lockedReason, SCENARIO_NAMES, sectorStars } from './scenarios';
 import './galaxy.css';
 import './journey.css';
 
+/**
+ * A standalone build (`VITE_GALAXY_STANDALONE=1`, for a static page with no
+ * dev server and no query string) mounts the prototype on its own.
+ */
+const STANDALONE = import.meta.env.VITE_GALAXY_STANDALONE === '1';
+
 export function isGalaxyPrototype(): boolean {
+  if (STANDALONE) return true;
   return (
     import.meta.env.DEV &&
     new URLSearchParams(window.location.search).has('galaxy')
@@ -304,20 +311,22 @@ function Card({ scene, ui }: { scene: GalaxyScene; ui: UiState }) {
       const place =
         a.zoom === 'system'
           ? scene.cardPlace(scene.ui.waypoint)
-          : { side: sideRef.current, hang: 0.5 };
+          : { side: sideRef.current, hang: 0.5, reach: 0 };
       let s = place.side;
-      if (s === 'right' && a.x + gap + CARD_W > W - 12) s = 'left';
-      else if (s === 'left' && a.x - gap - CARD_W < 12) s = 'right';
+      const reach = place.reach;
+      if (s === 'right' && a.x + gap + reach + CARD_W > W - 12) s = 'left';
+      else if (s === 'left' && a.x - gap - reach - CARD_W < 12) s = 'right';
       if (s !== sideRef.current) {
         sideRef.current = s;
         setSide(s);
       }
-      const x = s === 'right' ? a.x + gap : a.x - gap - CARD_W;
+      const x = s === 'right' ? a.x + gap + reach : a.x - gap - reach - CARD_W;
       const minY = HUD_H + 10;
       const maxY = scene.cardFloor() - h;
       const y = Math.max(minY, Math.min(maxY, a.y - h * place.hang));
       el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
       card.style.setProperty('--lead-y', `${Math.round(a.y - y)}px`);
+      card.style.setProperty('--lead-w', `${14 + reach}px`);
     });
   }, [scene]);
 

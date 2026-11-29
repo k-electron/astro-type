@@ -1144,6 +1144,7 @@ export class GalaxyScene {
     s: number;
     side: string;
     hang: string;
+    reach: number;
   } | null = null;
 
   /** The Co-pilot's bubble on screen, for a line (estimated; the DOM sizes it), with the portrait. */
@@ -1174,7 +1175,7 @@ export class GalaxyScene {
     n: number,
     mode: 'map' | 'debrief',
     line: CopilotLine | null,
-  ): Camera & { side: 'right' | 'left'; hang: CardHang } {
+  ): Camera & { side: 'right' | 'left'; hang: CardHang; reach: number } {
     const w = waypoint(n);
     const sector = SECTORS[w.sector];
     const list = sector.waypoints;
@@ -1215,6 +1216,7 @@ export class GalaxyScene {
       pts: { x: number; y: number; sun?: boolean }[],
       side: 'right' | 'left',
       hang: CardHang,
+      reach: number,
     ): boolean => {
       const r = w.radius * s;
       const self: Box = {
@@ -1232,7 +1234,10 @@ export class GalaxyScene {
           HUD_H + 10,
           Math.min(this.cardFloor() - CARD_H, P.y - CARD_H * HANG[hang]),
         );
-        const cx0 = side === 'right' ? P.x + gap - 10 : P.x - gap - CARD_W - 10;
+        const cx0 =
+          side === 'right'
+            ? P.x + gap + reach - 10
+            : P.x - gap - reach - CARD_W - 10;
         card = { x0: cx0, y0: cy0, x1: cx0 + CARD_W + 20, y1: cy0 + CARD_H };
         if (card.x0 < 4 || card.x1 > W - 4 || overlaps(card, bub)) return false;
       }
@@ -1265,15 +1270,27 @@ export class GalaxyScene {
     const sides =
       mode === 'map' ? (['right', 'left'] as const) : (['right'] as const);
     const hangs: CardHang[] = mode === 'map' ? ['mid', 'low', 'high'] : ['mid'];
+    // How much further out the card may sit, on a longer leader line, to
+    // clear a ring of Waypoints around an inner one.
+    const reaches = mode === 'map' ? [0, 80, 160] : [0];
     for (const [k, pts] of sets.entries())
       for (let s = sMax; s >= sMin * 0.999; s *= 0.94)
         for (const P of cands)
           for (const side of sides)
             for (const hang of hangs)
-              if (fits(P, s, pts, side, hang)) {
-                this.lastFrame = { n, mode, kept: k, s: s / sMax, side, hang };
-                return { ...cam(P, s), side, hang };
-              }
+              for (const reach of reaches)
+                if (fits(P, s, pts, side, hang, reach)) {
+                  this.lastFrame = {
+                    n,
+                    mode,
+                    kept: k,
+                    s: s / sMax,
+                    side,
+                    hang,
+                    reach,
+                  };
+                  return { ...cam(P, s), side, hang, reach };
+                }
     this.lastFrame = {
       n,
       mode,
@@ -1281,20 +1298,35 @@ export class GalaxyScene {
       s: sMin / sMax,
       side: 'right',
       hang: 'mid',
+      reach: 0,
     };
-    return { ...cam({ x: px0, y: py0 }, sMin), side: 'right', hang: 'mid' };
+    return {
+      ...cam({ x: px0, y: py0 }, sMin),
+      side: 'right',
+      hang: 'mid',
+      reach: 0,
+    };
   }
 
   /**
    * Which side of its Waypoint the card goes, as the framing chose it (the
    * card the Card component pins). Cached per Waypoint, window and line.
    */
-  cardPlace(n: number): { side: 'right' | 'left'; hang: number } {
+  cardPlace(n: number): {
+    side: 'right' | 'left';
+    hang: number;
+    reach: number;
+  } {
     const line = this.ui.copilot ?? this.ui.profile.copilot;
     const key = `${n}|${this.W}x${this.H}|${line?.text ?? ''}`;
     if (this.cardCache?.key !== key) {
       const f = this.frameView(n, 'map', line);
-      this.cardCache = { key, side: f.side, hang: HANG[f.hang] };
+      this.cardCache = {
+        key,
+        side: f.side,
+        hang: HANG[f.hang],
+        reach: f.reach,
+      };
     }
     return this.cardCache;
   }
@@ -1302,6 +1334,7 @@ export class GalaxyScene {
     key: string;
     side: 'right' | 'left';
     hang: number;
+    reach: number;
   } | null = null;
   galaxyView(sector: number): Camera {
     const s = SECTORS[sector];
@@ -1496,7 +1529,8 @@ export class GalaxyScene {
         v.glow.alpha = 0.3 + 0.18 * Math.sin(t * 2.4);
       }
       if (!on) continue;
-      v.label.alpha = wa;
+      v.label.alpha =
+        wa * this.edgeFade(p.x, p.y + r + 7, v.name.width / 2 + 4);
       v.label.position.set(Math.round(p.x), Math.round(p.y + r + 7));
       if (v.pop > 0) {
         v.pop = Math.max(0, v.pop - dt / 700);
@@ -1519,8 +1553,8 @@ export class GalaxyScene {
         Math.round(p.x + (mid.x / ml) * 22),
         Math.round(p.y + (mid.y / ml) * 22),
       );
-      c.t.alpha = wa;
-      c.t.visible = wa > 0.01;
+      c.t.alpha = wa * this.edgeFade(c.t.x, c.t.y);
+      c.t.visible = c.t.alpha > 0.01;
     }
 
     // The Detour moon: a tilted orbit, behind the planet on its far side.
@@ -1553,7 +1587,8 @@ export class GalaxyScene {
       const vis = wa > 0.01;
       const top = p.y - m.w.radius * cam.s * 1.6 - 14;
       m.label.visible = vis;
-      m.label.alpha = wa * (1 - smoothstep(0, 0.3, lv));
+      m.label.alpha =
+        wa * (1 - smoothstep(0, 0.3, lv)) * this.edgeFade(p.x, top - 26);
       m.label.position.set(Math.round(p.x), Math.round(top - 26));
       for (const [i, pip] of m.pips.entries()) {
         pip.visible = vis;
@@ -1569,8 +1604,9 @@ export class GalaxyScene {
     }
     for (const b of this.badges) {
       const p = this.toScreen(b.w.x, b.w.y);
-      b.root.visible = wa > 0.01;
-      b.root.alpha = wa;
+      const bf = this.edgeFade(p.x, p.y - b.w.radius * cam.s - 18);
+      b.root.visible = wa * bf > 0.01;
+      b.root.alpha = wa * bf;
       if (b.pop !== undefined && b.pop < 1) {
         b.pop = Math.min(1, b.pop + dt / 600);
         const e = b.pop;
@@ -1719,6 +1755,19 @@ export class GalaxyScene {
     this.dim.alpha = this.dimAlpha;
     this.fade.alpha = this.fadeAlpha;
     this.fade.visible = this.fadeAlpha > 0.001;
+  }
+
+  /**
+   * Labels fade as they reach the window's edges or slide under the HUD
+   * strip, so none peeks out half cut ("Z and sla…") past a panel or the HUD.
+   */
+  private edgeFade(x: number, y: number, halfWidth = 30): number {
+    return (
+      smoothstep(HUD_H - 2, HUD_H + 22, y) *
+      smoothstep(halfWidth - 10, halfWidth + 14, x) *
+      smoothstep(this.W - halfWidth + 10, this.W - halfWidth - 14, x) *
+      smoothstep(this.H - 4, this.H - 30, y)
+    );
   }
 
   // ---------- Transitions ----------
@@ -2337,9 +2386,15 @@ export class GalaxyScene {
     this.transitions.cancelAll();
     this.ui = this.freshUi(name);
     for (const l of this.listeners) l();
-    const url = new URL(window.location.href);
-    url.searchParams.set('galaxy', name);
-    window.history.replaceState(null, '', url);
+    // Keep the scenario in the address (a dev server). A static page in an
+    // iframe may refuse it; the scenario lives in memory either way.
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('galaxy', name);
+      window.history.replaceState(null, '', url);
+    } catch {
+      // Nothing to keep it in: fine.
+    }
     this.buildContent();
     this.reticleState.a = 0;
     this.diveFade = 0;

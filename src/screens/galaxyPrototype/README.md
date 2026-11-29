@@ -12,6 +12,14 @@ open "http://localhost:3199/?galaxy=first-open"
 
 It is a dev build only: `src/screens/App.tsx` mounts it full-window when `import.meta.env.DEV` is set and the URL has `?galaxy=`.
 
+**A playable static page** (no dev server, no query string; for a private web page in an iframe). From the repo root, after an install:
+
+```sh
+NODE_ENV=development VITE_GALAXY_STANDALONE=1 ./node_modules/.bin/vite build --base ./ --outDir /tmp/galaxy-playable && python3 -m http.server -d /tmp/galaxy-playable 8000
+```
+
+`VITE_GALAXY_STANDALONE=1` mounts the prototype with no `?galaxy=` (it opens on `first-open`); the scenario switcher keeps its state in memory (the address bar and localStorage are optional, and a sandboxed iframe that refuses them is fine). Open `http://localhost:8000/`.
+
 - `?galaxy=<scenario>`: `first-open`, `mid-sector`, `detour-moon`, `one-star-short`, `sector-opens`, `speed-chain`, and part 2's Debriefs: `debrief-waypoint`, `debrief-detour`, `debrief-detour-passed`
 - `?chrome=0` hides the scenario switcher (for video recording)
 - `?fps=1` shows the frame meter (frame interval and main-thread work over the last 2 s, and the last transition)

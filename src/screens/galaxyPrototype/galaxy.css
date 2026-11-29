@@ -320,17 +320,17 @@
   content: "";
   position: absolute;
   top: var(--lead-y, 50%);
-  width: 14px;
+  width: var(--lead-w, 14px);
   height: 1px;
   background: linear-gradient(90deg, transparent, var(--cyan));
 }
 .gx-card-right::before {
-  left: -15px;
+  left: calc(-1px - var(--lead-w, 14px));
   background: linear-gradient(90deg, rgba(34, 211, 238, 0.1), var(--cyan));
   transform: scaleX(-1);
 }
 .gx-card-left::before {
-  right: -15px;
+  right: calc(-1px - var(--lead-w, 14px));
 }
 .gx-eyebrow {
   display: flex;
